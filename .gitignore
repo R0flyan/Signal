@@ -1,5 +1,8 @@
 node_modules/
 dist/
+.venv/
+.signal-data/
+__pycache__/
 .npm-cache/
 .env*
 !.env.example

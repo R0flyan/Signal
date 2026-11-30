@@ -1727,6 +1727,50 @@ th:last-child,td:last-child {
   border-bottom:1px solid var(--border);
   flex-wrap:wrap
 }
+.source-tabs {
+  margin-bottom: 18px;
+}
+.source-tabs a {
+  text-decoration: none;
+}
+.connections-grid.seller-connections {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+}
+.seller-connections .connection-card {
+  display: block;
+}
+.seller-connections .connection-top {
+  display: flex;
+  margin-bottom: 16px;
+}
+.seller-connections .connection-card h2 {
+  margin-top: 0;
+}
+.seller-connections .connection-numbers {
+  margin: 20px 0 16px;
+  justify-content: flex-start;
+}
+.seller-connections .connection-sync {
+  margin: 0 0 14px;
+}
+.seller-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.seller-card-actions .full-width {
+  flex-basis: 100%;
+}
+.live-error {
+  color: #a12836;
+  overflow-wrap: anywhere;
+  margin-bottom: 12px;
+}
+.imported-review .review-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .reviews-toolbar .search-field {
   flex:1;
   min-width:230px;

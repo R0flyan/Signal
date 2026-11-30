@@ -1,0 +1,138 @@
+import os
+from contextlib import asynccontextmanager, contextmanager
+from pathlib import Path
+from typing import Annotated
+
+import httpx
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.staticfiles import StaticFiles
+
+from .marketplaces import MARKETPLACES, Marketplace, MarketplaceError, load_reviews
+from .storage import Storage
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Credentials(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    api_key: Annotated[SecretStr, Field(min_length=1, max_length=4096)]
+    client_id: Annotated[str, Field(pattern=r"^[0-9]{1,32}$")] | None = None
+
+    @field_validator("api_key")
+    @classmethod
+    def validate_key(cls, value: SecretStr) -> SecretStr:
+        key = value.get_secret_value().strip()
+        if not key or any(not 33 <= ord(char) <= 126 for char in key):
+            raise ValueError("Invalid key")
+        return SecretStr(key)
+
+
+def create_app(data_dir: Path | None = None, *, transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+    storage = Storage(data_dir or Path(os.getenv("SIGNAL_DATA_DIR", ROOT / ".signal-data")))
+    busy: set[Marketplace] = set()
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        async with httpx.AsyncClient(timeout=10, trust_env=False, transport=transport) as client:
+            app.state.marketplace_client = client
+            yield
+
+    app = FastAPI(title="Сигнал", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+    api = APIRouter(prefix="/api/v1")
+
+    @app.middleware("http")
+    async def protect_api(request: Request, call_next):
+        if not request.url.path.startswith("/api/"):
+            return await call_next(request)
+        headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+        origin = request.headers.get("origin")
+        allowed_origin = f"{request.url.scheme}://{request.url.netloc}"
+        if (origin and origin != allowed_origin) or (
+            request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("x-signal-request") != "1"
+        ):
+            return JSONResponse({"detail": "Запрос к API отклонён."}, 403, headers=headers)
+        response = await call_next(request)
+        response.headers.update(headers)
+        return response
+
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_input(request: Request, _error: RequestValidationError):
+        message = "Проверьте формат Client-Id и API-ключа." if request.method == "PUT" else "Проверьте параметры запроса."
+        return JSONResponse({"detail": message}, status_code=422)
+
+    @app.exception_handler(MarketplaceError)
+    async def marketplace_error(_request: Request, error: MarketplaceError):
+        headers = {"Retry-After": error.retry_after} if error.retry_after else None
+        return JSONResponse({"detail": str(error), "code": error.code}, status_code=error.status, headers=headers)
+
+    @contextmanager
+    def exclusive(marketplace: Marketplace):
+        if marketplace in busy:
+            raise HTTPException(409, "Операция с площадкой уже выполняется.")
+        busy.add(marketplace)
+        try:
+            yield
+        finally:
+            busy.remove(marketplace)
+
+    @api.get("/connections")
+    async def connections():
+        connected = {row["marketplace"]: row for row in storage.list_connections()}
+        return {"items": [
+            {"marketplace": marketplace, "connected": marketplace in connected,
+             "busy": marketplace in busy, "review_count": 0, "last_synced_at": None,
+             "partial": False, "sync_error": None, **connected.get(marketplace, {})}
+            for marketplace in MARKETPLACES
+        ]}
+
+    @api.put("/connections/{marketplace}")
+    async def connect(marketplace: Marketplace, body: Credentials):
+        if (marketplace == "ozon") != (body.client_id is not None):
+            raise HTTPException(422, "Client-Id обязателен для Ozon и используется только для этой площадки.")
+        with exclusive(marketplace):
+            if storage.credentials(marketplace) is not None:
+                raise HTTPException(409, "Кабинет уже подключён. Перед подключением другого кабинета отключите текущий.")
+            credentials = (body.api_key.get_secret_value(), body.client_id)
+            reviews, partial = await load_reviews(app.state.marketplace_client, marketplace, *credentials)
+            storage.save_import(marketplace, reviews, partial, credentials)
+        return await connections()
+
+    @api.post("/connections/{marketplace}/sync")
+    async def sync(marketplace: Marketplace):
+        with exclusive(marketplace):
+            credentials = storage.credentials(marketplace)
+            if credentials is None:
+                raise HTTPException(404, "Сначала подключите кабинет продавца.")
+            try:
+                reviews, partial = await load_reviews(app.state.marketplace_client, marketplace, *credentials)
+            except MarketplaceError as error:
+                storage.sync_failed(marketplace, str(error))
+                raise
+            storage.save_import(marketplace, reviews, partial)
+        return await connections()
+
+    @api.delete("/connections/{marketplace}", status_code=204)
+    async def disconnect(marketplace: Marketplace):
+        with exclusive(marketplace):
+            storage.disconnect(marketplace)
+        return Response(status_code=204)
+
+    @api.get("/reviews")
+    async def reviews(marketplace: Marketplace | None = None,
+                      q: Annotated[str, Query(max_length=200)] = "",
+                      rating: Annotated[int | None, Query(ge=1, le=5)] = None,
+                      limit: Annotated[int, Query(ge=1, le=100)] = 12,
+                      offset: Annotated[int, Query(ge=0, le=100_000_000)] = 0):
+        return storage.list_reviews(marketplace, q.strip(), rating, limit, offset)
+
+    app.include_router(api)
+    if (ROOT / "dist").is_dir():
+        app.mount("/", StaticFiles(directory=ROOT / "dist", html=True), name="frontend")
+    return app
