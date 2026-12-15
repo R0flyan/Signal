@@ -7,45 +7,62 @@ import { themesPage } from './pages/topics.ts';
 import { topicPage, reviewCard } from './pages/topic.ts';
 import { overviewPage, reviewsPage, productsPage, connectionsPage, alertsPage, reportsPage, settingsPage } from './pages/other.ts';
 import { marketplaceApi } from './data/marketplaceApi.ts';
+import { analysis, analysisPage } from './pages/analysis.ts';
 import type { SellerMarketplace } from './data/marketplaceApi.ts';
 import { importedPageSize, importedReviewsPage, live, sellerConnectionForm, sellerConnectionsPage, sourceTabs } from './pages/marketplaces.ts';
 
 const root = document.getElementById('root')!;
-const nav = [['overview', 'Обзор'], ['topics', 'Темы жалоб'], ['reviews', 'Все отзывы'], ['products', 'Товары'], ['alerts', 'Оповещения'], ['reports', 'Отчёты'], ['connections', 'Площадки'], ['settings', 'Настройки']];
+const nav = [['overview', 'Обзор'], ['topics', 'Темы жалоб'], ['reviews', 'Все отзывы'], ['analysis', 'Анализ отзывов'], ['products', 'Товары'], ['alerts', 'Оповещения'], ['reports', 'Отчёты'], ['connections', 'Площадки'], ['settings', 'Настройки']];
 let toastTimer: ReturnType<typeof setTimeout>;
 let priorFocus: { action: string; id: string } | null = null;
 let liveRequest: AbortController | undefined;
+let pollTimer: ReturnType<typeof setTimeout>;
 
 function navigate(route: string) { state.mobileMenu = false; state.modal = null; if (location.hash.slice(1) === route) { state.route = route; showRoute(); } else location.hash = route; }
 
 function isLiveRoute() {
-  return state.route === 'connections' || state.route === 'reviews/imported';
+  return state.route === 'connections' || state.route === 'reviews/imported' || state.route === 'analysis';
 }
 
 function showRoute() {
+  clearTimeout(pollTimer);
+  if (state.route !== 'analysis') {
+    analysis.text = analysis.error = '';
+    analysis.result = null;
+  }
   liveRequest?.abort();
   if (isLiveRoute()) void loadLivePage();
   else render();
 }
 
-async function loadLivePage() {
+async function loadLivePage(poll = false) {
   if (!isLiveRoute()) return;
+  clearTimeout(pollTimer);
   liveRequest?.abort();
   const request = new AbortController();
   liveRequest = request;
   const route = state.route;
-  live.loading = true;
+  live.loading = !poll;
   live.error = '';
-  if (!state.modal) render();
+  if (!state.modal && !poll) render();
   try {
     if (route === 'connections') {
       const { items } = await marketplaceApi.connections(request.signal);
       if (!request.signal.aborted) live.connections = items;
+    } else if (route === 'analysis') {
+      const summary = await marketplaceApi.summary(analysis.marketplace, request.signal);
+      if (request.signal.aborted) return;
+      analysis.summary = summary;
+      if (summary.status === 'running') pollTimer = setTimeout(() => void loadLivePage(true), 1500);
     } else {
       const params = new URLSearchParams({ limit: String(importedPageSize), offset: String(live.offset) });
       for (const [name, value] of Object.entries(live.filters)) if (value) params.set(name, value);
-      const page = await marketplaceApi.reviews(params, request.signal);
+      const [page, summary] = await Promise.all([
+        marketplaceApi.reviews(params, request.signal),
+        marketplaceApi.summary(live.filters.marketplace, request.signal),
+      ]);
       if (request.signal.aborted) return;
+      analysis.summary = summary;
       if (live.offset && live.offset >= page.total) {
         live.offset = 0;
         await loadLivePage();
@@ -74,8 +91,8 @@ function closeModal() { state.modal = null; render(); if (priorFocus) root.query
 function sidebar(): string {
   const active = state.route.split('/')[0];
   const livePage = isLiveRoute();
-  const reviewsRoute = live.connections.some(connection => connection.connected) || state.route === 'reviews/imported' ? 'reviews/imported' : 'reviews';
-  return `<aside class="sidebar ${state.mobileMenu ? 'mobile-open' : ''}"><a href="#topics" class="logo"><span class="logo-mark">${icon('activity', 22)}</span>Сигнал<span class="beta-label">BETA</span></a><button class="workspace" data-action="workspace"><span class="brand-avatar">ХХ</span><span><strong>${livePage ? 'Сигнал' : esc(state.saved.settings.brand)}</strong><small>${livePage ? 'Кабинеты продавца' : `${state.saved.connections.length} площадки · демоданные`}</small></span>${icon('chevron', 15)}</button><div class="nav-caption">РАБОЧЕЕ ПРОСТРАНСТВО</div><nav aria-label="Основная навигация">${nav.map(([route, label], i) => `${i === 6 ? '<div class="nav-divider"></div>' : ''}<a class="nav-item ${active === route ? 'active' : ''}" href="#${route === 'reviews' ? reviewsRoute : route}" ${active === route ? 'aria-current="page"' : ''}>${icon(route, 19)}<span>${label}</span>${route === 'topics' ? '<b class="nav-count">7</b>' : route === 'alerts' && unreadCount() ? `<b class="nav-count alert-count">${unreadCount()}</b>` : ''}</a>`).join('')}</nav><div class="sidebar-bottom"><div class="sidebar-sync"><span class="sync-symbol">${icon('shield', 18)}</span><div><strong>Всё начинается с отзыва</strong><p>Каждый вывод — с источником.<br>Каждая проблема — в контексте.</p></div>${livePage ? '' : '<span class="sync-status"><i></i>Демоданные загружены</span>'}</div><button class="help-link" data-action="help">${icon('help', 17)}Помощь и обратная связь</button><div class="user-block"><span class="user-avatar">АК</span><div><strong>Анна Королёва</strong><small>Менеджер по ассортименту</small></div><button class="icon-button" aria-label="Настройки профиля" data-action="navigate" data-route="settings">${icon('settings', 17)}</button></div></div></aside>`;
+  const reviewsRoute = live.connections.some(connection => connection.connected) || livePage ? 'reviews/imported' : 'reviews';
+  return `<aside class="sidebar ${state.mobileMenu ? 'mobile-open' : ''}"><a href="#topics" class="logo"><span class="logo-mark">${icon('activity', 22)}</span>Сигнал<span class="beta-label">BETA</span></a><button class="workspace" data-action="workspace"><span class="brand-avatar">ХХ</span><span><strong>${livePage ? 'Сигнал' : esc(state.saved.settings.brand)}</strong><small>${livePage ? 'Кабинеты продавца' : `${state.saved.connections.length} площадки · демоданные`}</small></span>${icon('chevron', 15)}</button><div class="nav-caption">РАБОЧЕЕ ПРОСТРАНСТВО</div><nav aria-label="Основная навигация">${nav.map(([route, label]) => `${route === 'connections' ? '<div class="nav-divider"></div>' : ''}<a class="nav-item ${active === route ? 'active' : ''}" href="#${route === 'reviews' ? reviewsRoute : route}" ${active === route ? 'aria-current="page"' : ''}>${icon(route === 'analysis' ? 'sparkles' : route, 19)}<span>${label}</span>${!livePage && route === 'topics' ? '<b class="nav-count">7</b>' : !livePage && route === 'alerts' && unreadCount() ? `<b class="nav-count alert-count">${unreadCount()}</b>` : ''}</a>`).join('')}</nav><div class="sidebar-bottom"><div class="sidebar-sync"><span class="sync-symbol">${icon('shield', 18)}</span><div><strong>Всё начинается с отзыва</strong><p>Каждый вывод — с источником.<br>Каждая проблема — в контексте.</p></div>${livePage ? '' : '<span class="sync-status"><i></i>Демоданные загружены</span>'}</div><button class="help-link" data-action="help">${icon('help', 17)}Помощь и обратная связь</button><div class="user-block"><span class="user-avatar">АК</span><div><strong>Анна Королёва</strong><small>Менеджер по ассортименту</small></div><button class="icon-button" aria-label="Настройки профиля" data-action="navigate" data-route="settings">${icon('settings', 17)}</button></div></div></aside>`;
 }
 
 function modal(): string {
@@ -108,20 +125,21 @@ function render() {
   const focusName = focused?.getAttribute('name');
   const focusAction = focused?.dataset.action;
   const focusId = focused?.dataset.id;
-  const selection = focused?.tagName === 'INPUT' && focused.type === 'text' ? [focused.selectionStart, focused.selectionEnd] : null;
+  const selection = focused?.type === 'text' || focused?.type === 'textarea' ? [focused.selectionStart, focused.selectionEnd] : null;
   const route = state.route.split('/')[0];
   const pages: Record<string, () => string> = {
     topics: themesPage, overview: overviewPage, reviews: reviewsPage, products: productsPage,
     alerts: alertsPage, reports: reportsPage, settings: settingsPage,
     connections: sellerConnectionsPage, 'connections/demo': () => connectionsPage(sourceTabs('connections', false)),
     'reviews/imported': importedReviewsPage,
+    analysis: () => analysisPage(live.loading, live.error),
   };
   const body = route === 'topics' && state.route.includes('/') ? topicPage(state.route.split('/')[1]) : (pages[state.route] ?? pages[route] ?? themesPage)();
   root.innerHTML = `<a class="skip-link" href="#main-content">К содержимому</a>${sidebar()}${state.mobileMenu ? '<button class="mobile-scrim" data-action="menu" aria-label="Закрыть меню"></button>' : ''}<div class="app-content"><div class="topbar"><div class="topbar-path"><button class="icon-button menu-button" data-action="menu" aria-label="Открыть меню">${icon('menu', 21)}</button><span>${isLiveRoute() ? 'Сигнал' : esc(state.saved.settings.brand)}</span>${icon('right', 13)}<strong>${nav.find(([key]) => key === route)?.[1] ?? 'Темы жалоб'}</strong></div><div class="topbar-right">${isLiveRoute() ? '<span class="demo-chip">Кабинеты продавца</span>' : '<span class="demo-chip"><i></i>Деморежим</span><span class="last-update">Срез: 26 октября 2026</span>'}<span class="topbar-divider"></span><button class="icon-button notification-button" data-action="navigate" data-route="alerts" aria-label="Оповещения: ${unreadCount()} непрочитанных">${icon('alerts', 20)}${unreadCount() ? '<i></i>' : ''}</button><span class="top-avatar">АК</span></div></div><main id="main-content" class="main-content" tabindex="-1">${body}</main><footer class="app-footer"><span>Сигнал <i>·</i> Слышать покупателей. Видеть причины.</span><span>Прототип · v0.1</span></footer></div>${modal()}<div id="toast" class="toast ${state.toast ? 'visible' : ''}" role="status" aria-live="polite">${state.toast ? `<span>${icon('check', 17)}</span>${esc(state.toast)}` : ''}</div>`;
   document.body.classList.toggle('modal-open', !!state.modal);
   if (focusName) {
     const next = root.querySelector<HTMLInputElement>(`[name="${focusName}"]`); next?.focus({ preventScroll: true });
-    if (selection && next?.type === 'text') next.setSelectionRange(selection[0], selection[1]);
+    if (selection && (next?.type === 'text' || next?.type === 'textarea')) next.setSelectionRange(selection[0], selection[1]);
   } else if (focusAction && !state.modal) {
     const next = root.querySelector<HTMLElement>(`[data-action="${focusAction}"]${focusId ? `[data-id="${focusId}"]` : ''}`) ?? document.getElementById('main-content');
     next?.focus({ preventScroll: true });
@@ -159,6 +177,23 @@ root.addEventListener('click', async event => {
   else if (action === 'connection' || action === 'task' || action === 'source') openModal(action, id);
   else if (action === 'connect-seller') openModal('seller-connection', id);
   else if (action === 'live-reload') await loadLivePage();
+  else if (action === 'ml-reviews') {
+    live.filters = { marketplace: analysis.marketplace, rating: '', q: '',
+      sentiment: target.dataset.key === 'sentiment' ? value : '', topic: target.dataset.key === 'topic' ? value : '' };
+    live.offset = 0;
+    navigate('reviews/imported');
+  }
+  else if (action === 'ml-example') {
+    analysis.text = value;
+    analysis.result = null;
+    analysis.error = '';
+    render();
+    root.querySelector<HTMLTextAreaElement>('[name="mlText"]')?.focus();
+  }
+  else if (action === 'ml-retry') {
+    try { await marketplaceApi.runAnalysis(); await loadLivePage(); }
+    catch (error) { notify((error as Error).message); }
+  }
   else if (action === 'live-prev' || action === 'live-next') {
     live.offset += action === 'live-next' ? importedPageSize : -importedPageSize;
     await loadLivePage();
@@ -209,10 +244,17 @@ root.addEventListener('click', async event => {
 
 root.addEventListener('input', event => {
   const el = event.target as HTMLInputElement;
+  if (el.name === 'mlText') {
+    analysis.text = el.value;
+    analysis.error = '';
+    analysis.result = null;
+    document.getElementById('ml-output')?.replaceChildren();
+  }
   if (el.name === 'topicSearch' || el.name === 'reviewSearch' || el.name === 'productSearch') { state[el.name] = el.value; state.reviewPage = 1; render(); }
 });
 root.addEventListener('change', event => {
   const el = event.target as HTMLInputElement;
+  if (el.name === 'mlMarketplace') { analysis.marketplace = el.value; void loadLivePage(); return; }
   if (el.name === 'days') state.filters.days = Number(el.value);
   else if (el.name === 'marketplace') state.filters.marketplace = el.value as Marketplace | 'all';
   else if (el.name === 'productId') state.filters.productId = el.value;
@@ -261,11 +303,31 @@ root.addEventListener('submit', async event => {
     else await loadLivePage();
     notify('Кабинет подключён. Отзывы загружены.');
   }
+  else if (form.dataset.form === 'ml-preview') {
+    if (analysis.testing) return;
+    const text = String(data.get('mlText')).trim();
+    if (!text) { analysis.error = 'Введите текст отзыва.'; render(); return; }
+    analysis.testing = true;
+    analysis.error = '';
+    analysis.result = null;
+    render();
+    try {
+      const result = await marketplaceApi.preview(text);
+      if (analysis.text.trim() === text) analysis.result = result;
+    } catch (error) {
+      if (analysis.text.trim() === text) analysis.error = (error as Error).message;
+    } finally {
+      analysis.testing = false;
+      if (state.route === 'analysis') render();
+    }
+  }
   else if (form.dataset.form === 'filter-imported') {
     live.filters = {
       q: String(data.get('importedQuery')).trim().slice(0, 200),
       marketplace: String(data.get('importedMarketplace')),
       rating: String(data.get('importedRating')),
+      sentiment: String(data.get('importedSentiment')),
+      topic: String(data.get('importedTopic')),
     };
     live.offset = 0;
     await loadLivePage();

@@ -2,6 +2,7 @@ node_modules/
 dist/
 .venv/
 .signal-data/
+.signal-models/
 __pycache__/
 .npm-cache/
 .env*

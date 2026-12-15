@@ -11,7 +11,10 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.staticfiles import StaticFiles
 
+from .analysis import Analysis
 from .marketplaces import MARKETPLACES, Marketplace, MarketplaceError, load_reviews
+from .ml import TOPICS, VERSION, Sentiment
+from .model_files import MODEL_DIR
 from .storage import Storage
 
 
@@ -32,15 +35,26 @@ class Credentials(BaseModel):
         return SecretStr(key)
 
 
-def create_app(data_dir: Path | None = None, *, transport: httpx.AsyncBaseTransport | None = None) -> FastAPI:
+class Preview(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    text: Annotated[str, Field(min_length=1, max_length=4000)]
+
+
+def create_app(data_dir: Path | None = None, *, transport: httpx.AsyncBaseTransport | None = None,
+               model_dir: Path = MODEL_DIR) -> FastAPI:
     storage = Storage(data_dir or Path(os.getenv("SIGNAL_DATA_DIR", ROOT / ".signal-data")))
+    analysis = Analysis(storage, model_dir)
     busy: set[Marketplace] = set()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         async with httpx.AsyncClient(timeout=10, trust_env=False, transport=transport) as client:
             app.state.marketplace_client = client
-            yield
+            analysis.start()
+            try:
+                yield
+            finally:
+                await analysis.close()
 
     app = FastAPI(title="Сигнал", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     api = APIRouter(prefix="/api/v1")
@@ -102,6 +116,7 @@ def create_app(data_dir: Path | None = None, *, transport: httpx.AsyncBaseTransp
             credentials = (body.api_key.get_secret_value(), body.client_id)
             reviews, partial = await load_reviews(app.state.marketplace_client, marketplace, *credentials)
             storage.save_import(marketplace, reviews, partial, credentials)
+            analysis.start()
         return await connections()
 
     @api.post("/connections/{marketplace}/sync")
@@ -116,6 +131,7 @@ def create_app(data_dir: Path | None = None, *, transport: httpx.AsyncBaseTransp
                 storage.sync_failed(marketplace, str(error))
                 raise
             storage.save_import(marketplace, reviews, partial)
+            analysis.start()
         return await connections()
 
     @api.delete("/connections/{marketplace}", status_code=204)
@@ -124,13 +140,37 @@ def create_app(data_dir: Path | None = None, *, transport: httpx.AsyncBaseTransp
             storage.disconnect(marketplace)
         return Response(status_code=204)
 
+    @api.get("/analysis")
+    async def summary(marketplace: Marketplace | None = None):
+        return {**storage.analysis_summary(marketplace), "status": analysis.status, "version": VERSION,
+                "model_loaded": analysis.model is not None, "topic_names": TOPICS}
+
+    @api.post("/analysis/run", status_code=202)
+    async def start_analysis():
+        analysis.start()
+        if analysis.status == "unavailable":
+            raise HTTPException(503, "Модели не установлены. Выполните npm run setup:ml.")
+        return {"status": analysis.status}
+
+    @api.post("/analysis/preview")
+    async def preview(body: Preview):
+        if analysis.model is None:
+            raise HTTPException(503, "Модель ещё не готова. Проверьте состояние анализа.")
+        try:
+            return (await analysis.predict([body.text]))[0]
+        except Exception:
+            raise HTTPException(503, "Не удалось выполнить локальный анализ.") from None
+
     @api.get("/reviews")
     async def reviews(marketplace: Marketplace | None = None,
                       q: Annotated[str, Query(max_length=200)] = "",
                       rating: Annotated[int | None, Query(ge=1, le=5)] = None,
+                      sentiment: Sentiment | None = None, topic: str | None = None,
                       limit: Annotated[int, Query(ge=1, le=100)] = 12,
                       offset: Annotated[int, Query(ge=0, le=100_000_000)] = 0):
-        return storage.list_reviews(marketplace, q.strip(), rating, limit, offset)
+        if topic is not None and topic not in TOPICS:
+            raise HTTPException(422, "Неизвестная тема.")
+        return storage.list_reviews(marketplace, q.strip(), rating, limit, offset, sentiment, topic)
 
     app.include_router(api)
     if (ROOT / "dist").is_dir():

@@ -1,12 +1,13 @@
 import { button, empty, esc, icon, marketBadge, number, search, select } from '../components/ui.ts';
 import type { ImportedPage, ImportedReview, SellerConnection, SellerMarketplace } from '../data/marketplaceApi.ts';
 import { marketplaces } from '../mocks/data.ts';
+import { analysis, predictionMarkup } from './analysis.ts';
 
 export const importedPageSize = 12;
 export const live = {
   connections: [] as SellerConnection[],
   reviews: { items: [], total: 0 } as ImportedPage,
-  filters: { marketplace: '', rating: '', q: '' },
+  filters: { marketplace: '', rating: '', q: '', sentiment: '', topic: '' },
   offset: 0,
   loading: true,
   error: '',
@@ -75,28 +76,40 @@ export function sellerConnectionsPage() {
 }
 
 function importedCard(review: ImportedReview) {
+  const { text } = review;
+  const evidence = review.analysis?.evidence;
+  const start = evidence ? text.indexOf(evidence) : -1;
+  const body = evidence && start >= 0
+    ? `${esc(text.slice(0, start))}<mark>${esc(evidence)}</mark>${esc(text.slice(start + evidence.length))}`
+    : esc(text.trim() ? text : 'Оценка без текста');
   return `<article class="review-card imported-review">
     <div class="review-top"><div>${marketBadge(review.marketplace, true)}<span class="subtle">${date.format(new Date(review.published_at))}</span></div>
       <span class="stars" aria-label="Оценка ${review.rating} из 5">${Array.from({ length: 5 }, (_, i) => `<span class="${i < review.rating ? 'filled' : ''}">★</span>`).join('')}</span></div>
     <div class="review-product">${review.product_name ? `${esc(review.product_name)} · ` : ''}Артикул ${esc(review.sku)}</div>
-    <p class="review-text">${esc(review.text || 'Оценка без текста')}</p>
+    <p class="review-text">${body}</p>
+    ${review.analysis ? predictionMarkup(review.analysis) : ''}
   </article>`;
 }
 
 export function importedReviewsPage() {
   const { items, total } = live.reviews;
-  const { q, marketplace, rating } = live.filters;
+  const { q, marketplace, rating, sentiment, topic } = live.filters;
+  const topicOptions = Object.entries(analysis.summary?.topic_names ?? {});
   const status = requestStatus();
   return `<header class="page-heading"><div><h1>Все отзывы ${status ? '' : `<span class="heading-count">${number(total)}</span>`}</h1><p>Отзывы из подключённых кабинетов продавца.</p></div>
-    ${button('Площадки', 'navigate', 'connections', '', 'data-route="connections"')}</header>
+    <div class="heading-actions">${button('Площадки', 'navigate', 'connections', '', 'data-route="connections"')}
+      ${button('Анализ отзывов', 'navigate', 'sparkles', 'primary', 'data-route="analysis"')}</div></header>
     ${sourceTabs('reviews', true)}<section class="panel">
     <form class="reviews-toolbar" data-form="filter-imported">
       ${search(q, 'Поиск по тексту, товару или артикулу', 'importedQuery')}
       ${select('importedMarketplace', marketplace, [['', 'Все площадки'], ['wb', 'Wildberries'], ['ozon', 'Ozon']], 'Площадка')}
       ${select('importedRating', rating, [['', 'Любая оценка'], ...[5, 4, 3, 2, 1].map(n => [n, `${n} из 5`] as [number, string])], 'Оценка отзыва')}
+      ${select('importedSentiment', sentiment, [['', 'Любой тон'], ['negative', 'Негативный'], ['neutral', 'Нейтральный'], ['positive', 'Положительный']], 'Тональность текста')}
+      ${select('importedTopic', topic, [['', 'Все темы'], ...topicOptions], 'Тема жалобы')}
       <button class="button" type="submit">Найти</button>
     </form>
-    ${status || (items.length ? items.map(importedCard).join('') : empty('Отзывы не найдены', q || marketplace || rating ? 'Измените фильтры или поисковый запрос.' : 'Подключите кабинет на странице «Площадки» или обновите импорт.'))}
+    ${!status && analysis.summary?.status === 'running' ? `<p class="ml-notice">Анализ ещё идёт. ${button('Обновить', 'live-reload', 'refresh')}</p>` : ''}
+    ${status || (items.length ? items.map(importedCard).join('') : empty('Отзывы не найдены', q || marketplace || rating || sentiment || topic ? 'Измените фильтры или поисковый запрос.' : 'Подключите кабинет на странице «Площадки» или обновите импорт.'))}
     ${!status && total > importedPageSize ? `<div class="pagination"><span>${live.offset + 1}–${live.offset + items.length} из ${number(total)}</span><div>
       ${button('Назад', 'live-prev', '', '', live.offset <= 0 ? 'disabled' : '')}
       ${button('Далее', 'live-next', '', '', live.offset + importedPageSize >= total ? 'disabled' : '')}

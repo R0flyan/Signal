@@ -1,4 +1,29 @@
 export type SellerMarketplace = 'wb' | 'ozon';
+export type Sentiment = 'negative' | 'neutral' | 'positive';
+
+export interface Prediction {
+  sentiment: Sentiment;
+  score: number;
+  topic: string | null;
+  evidence: string | null;
+  truncated: boolean;
+}
+
+export interface AnalysisSummary {
+  status: 'unavailable' | 'running' | 'ready' | 'error';
+  version: string;
+  model_loaded: boolean;
+  total: number;
+  analyzed: number;
+  skipped: number;
+  pending: number;
+  low_ratings: number;
+  issues_with_high_rating: number;
+  partial: boolean;
+  sentiments: Record<Sentiment, number>;
+  topics: Record<string, number>;
+  topic_names: Record<string, string>;
+}
 
 export interface SellerConnection {
   marketplace: SellerMarketplace;
@@ -18,6 +43,7 @@ export interface ImportedReview {
   rating: number;
   text: string;
   published_at: string;
+  analysis: Prediction | null;
 }
 
 export interface ImportedPage {
@@ -42,6 +68,10 @@ async function request<T>(path: string, method = 'GET', payload?: object, signal
 }
 
 export const marketplaceApi = {
+  summary: (marketplace: string, signal?: AbortSignal) =>
+    request<AnalysisSummary>(marketplace ? `analysis?marketplace=${encodeURIComponent(marketplace)}` : 'analysis', 'GET', undefined, signal),
+  runAnalysis: () => request<{ status: string }>('analysis/run', 'POST'),
+  preview: (text: string) => request<Prediction>('analysis/preview', 'POST', { text }),
   connections: (signal?: AbortSignal) => request<{ items: SellerConnection[] }>('connections', 'GET', undefined, signal),
   connect: (marketplace: SellerMarketplace, apiKey: string, clientId?: string) => request<{ items: SellerConnection[] }>(
     `connections/${marketplace}`, 'PUT', { api_key: apiKey, client_id: clientId },

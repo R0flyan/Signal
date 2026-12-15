@@ -8,6 +8,13 @@ from pathlib import Path
 from cryptography.fernet import Fernet
 
 from .marketplaces import Marketplace, Review
+from .ml import BATCH_SIZE, VERSION, Prediction, TOPICS
+
+
+WITH_ANALYSIS = """
+    FROM reviews r LEFT JOIN (SELECT * FROM review_analysis WHERE version = ?) a
+    USING (marketplace, external_id)
+"""
 
 
 class Storage:
@@ -47,6 +54,25 @@ class Storage:
                 );
                 CREATE INDEX IF NOT EXISTS reviews_by_date
                     ON reviews(published_at DESC, marketplace, external_id);
+                CREATE TABLE IF NOT EXISTS review_analysis (
+                    marketplace TEXT NOT NULL,
+                    external_id TEXT NOT NULL,
+                    version TEXT NOT NULL,
+                    sentiment TEXT NOT NULL,
+                    score REAL NOT NULL,
+                    topic TEXT,
+                    evidence TEXT,
+                    truncated INTEGER NOT NULL,
+                    PRIMARY KEY (marketplace, external_id),
+                    FOREIGN KEY (marketplace, external_id)
+                        REFERENCES reviews(marketplace, external_id) ON DELETE CASCADE
+                );
+                CREATE TRIGGER IF NOT EXISTS invalidate_analysis AFTER UPDATE OF text ON reviews
+                WHEN OLD.text <> NEW.text
+                BEGIN
+                    DELETE FROM review_analysis
+                    WHERE marketplace = NEW.marketplace AND external_id = NEW.external_id;
+                END;
             """)
 
     @contextmanager
@@ -55,6 +81,7 @@ class Storage:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys = ON")
             db.create_function("casefold", 1, str.casefold, deterministic=True)
+            db.create_function("has_text", 1, lambda text: bool(text.strip()), deterministic=True)
             yield db
 
     def list_connections(self) -> list[dict]:
@@ -103,17 +130,75 @@ class Storage:
         with self.connection() as db:
             db.execute("DELETE FROM connections WHERE marketplace = ?", (marketplace,))
 
+    def pending_analysis(self) -> list[sqlite3.Row]:
+        with self.connection() as db:
+            return db.execute("SELECT r.marketplace, r.external_id, r.text " + WITH_ANALYSIS + """
+                WHERE a.version IS NULL AND has_text(r.text)
+                ORDER BY published_at DESC, marketplace, external_id LIMIT ?
+            """, (VERSION, BATCH_SIZE)).fetchall()
+
+    def save_analysis(self, rows: list[sqlite3.Row], predictions: list[Prediction]):
+        # A sync or disconnect may have changed the source while the CPU was busy.
+        with self.connection() as db:
+            db.executemany("""
+                INSERT OR REPLACE INTO review_analysis
+                    (marketplace, external_id, version, sentiment, score, topic, evidence, truncated)
+                SELECT marketplace, external_id, ?, ?, ?, ?, ?, ? FROM reviews
+                WHERE marketplace = ? AND external_id = ? AND text = ?
+            """, [(VERSION, p.sentiment, p.score, p.topic, p.evidence, p.truncated,
+                   row["marketplace"], row["external_id"], row["text"])
+                  for row, p in zip(rows, predictions, strict=True)])
+
+    def analysis_summary(self, marketplace: Marketplace | None) -> dict:
+        with self.connection() as db:
+            db.execute("BEGIN")
+            groups = db.execute("""
+                SELECT a.sentiment, a.topic, has_text(r.text) AS written, COUNT(*) AS n,
+                       SUM(r.rating <= 3) AS low, SUM(r.rating >= 4 AND a.topic IS NOT NULL) AS high
+                """ + WITH_ANALYSIS + """
+                WHERE (? IS NULL OR r.marketplace = ?) GROUP BY a.sentiment, a.topic, written
+            """, (VERSION, marketplace, marketplace)).fetchall()
+            partial = db.execute("""
+                SELECT 1 FROM connections WHERE (? IS NULL OR marketplace = ?)
+                    AND (partial OR sync_error IS NOT NULL) LIMIT 1
+            """, (marketplace, marketplace)).fetchone()
+        sentiments = {"negative": 0, "neutral": 0, "positive": 0}
+        topics = dict.fromkeys(TOPICS, 0)
+        total = skipped = low = high = 0
+        for row in groups:
+            total += row["n"]
+            low += row["low"]
+            high += row["high"]
+            if not row["written"]:
+                skipped += row["n"]
+            if row["sentiment"]:
+                sentiments[row["sentiment"]] += row["n"]
+            if row["topic"]:
+                topics[row["topic"]] += row["n"]
+        analyzed = sum(sentiments.values())
+        return {"total": total, "analyzed": analyzed, "skipped": skipped, "pending": total - analyzed - skipped,
+                "low_ratings": low, "issues_with_high_rating": high, "partial": bool(partial),
+                "sentiments": sentiments, "topics": topics}
+
     def list_reviews(self, marketplace: Marketplace | None, q: str, rating: int | None,
-                     limit: int, offset: int) -> dict:
+                     limit: int, offset: int, sentiment: str | None = None, topic: str | None = None) -> dict:
         filters = """
             WHERE (? IS NULL OR marketplace = ?) AND (? IS NULL OR rating = ?)
               AND (? = '' OR instr(casefold(text || ' ' || product_name || ' ' || sku), ?) > 0)
+              AND (? IS NULL OR a.sentiment = ?) AND (? IS NULL OR a.topic = ?)
         """
-        params = (marketplace, marketplace, rating, rating, q, q.casefold())
+        params = (VERSION, marketplace, marketplace, rating, rating, q, q.casefold(), sentiment, sentiment, topic, topic)
         with self.connection() as db:
             db.execute("BEGIN")
-            total = db.execute("SELECT COUNT(*) FROM reviews " + filters, params).fetchone()[0]
-            rows = db.execute("SELECT * FROM reviews " + filters + """
+            total = db.execute("SELECT COUNT(*) " + WITH_ANALYSIS + filters, params).fetchone()[0]
+            rows = db.execute("SELECT r.*, a.sentiment, a.score, a.topic, a.evidence, a.truncated " + WITH_ANALYSIS + filters + """
                 ORDER BY published_at DESC, marketplace, external_id LIMIT ? OFFSET ?
             """, (*params, limit, offset)).fetchall()
-        return {"items": [dict(row) for row in rows], "total": total}
+        items = []
+        for row in rows:
+            item = dict(row)
+            result = {k: item.pop(k) for k in ("sentiment", "score", "topic", "evidence", "truncated")}
+            result["truncated"] = bool(result["truncated"])
+            item["analysis"] = result if result["sentiment"] else None
+            items.append(item)
+        return {"items": items, "total": total}

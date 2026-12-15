@@ -28,7 +28,8 @@ class ApiTest(TestCase):
         self.wb_error = None
 
     def open_app(self):
-        return TestClient(create_app(self.data_dir, transport=self.transport), base_url="http://127.0.0.1:8000")
+        return TestClient(create_app(self.data_dir, transport=self.transport, model_dir=self.data_dir / "no-model"),
+                          base_url="http://127.0.0.1:8000")
 
     @staticmethod
     def ozon_row(identifier, text, rating, date="2026-10-26T06:00:00Z"):
