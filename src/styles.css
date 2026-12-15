@@ -1825,6 +1825,9 @@ th:last-child,td:last-child {
   overflow-wrap:anywhere;
   color:#475467
 }
+.ml-result blockquote .ml-topic { display:inline-block; margin-bottom:5px }
+.ml-result blockquote span+span { display:block; line-height:1.55 }
+#ml-count { font-variant-numeric:tabular-nums }
 .ml-warning { padding:10px 14px; background:#fff5e0; color:#80551e; border-radius:8px }
 .ml-columns,.ml-totals { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px }
 .ml-totals { grid-template-columns:repeat(4,minmax(0,1fr)); padding:20px 22px }

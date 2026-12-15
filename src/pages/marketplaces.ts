@@ -1,7 +1,7 @@
 import { button, empty, esc, icon, marketBadge, number, search, select } from '../components/ui.ts';
 import type { ImportedPage, ImportedReview, SellerConnection, SellerMarketplace } from '../data/marketplaceApi.ts';
 import { marketplaces } from '../mocks/data.ts';
-import { analysis, predictionMarkup } from './analysis.ts';
+import { analysis, issueEntries, predictionMarkup } from './analysis.ts';
 
 export const importedPageSize = 12;
 export const live = {
@@ -77,17 +77,21 @@ export function sellerConnectionsPage() {
 
 function importedCard(review: ImportedReview) {
   const { text } = review;
-  const evidence = review.analysis?.evidence;
-  const start = evidence ? text.indexOf(evidence) : -1;
-  const body = evidence && start >= 0
-    ? `${esc(text.slice(0, start))}<mark>${esc(evidence)}</mark>${esc(text.slice(start + evidence.length))}`
-    : esc(text.trim() ? text : 'Оценка без текста');
+  let body = '', cursor = 0;
+  for (const [, quote] of review.analysis ? issueEntries(review.analysis, text) : []) {
+    const start = text.indexOf(quote);
+    if (start < 0 || start + quote.length <= cursor) continue;
+    const from = Math.max(start, cursor);
+    body += esc(text.slice(cursor, from)) + `<mark>${esc(text.slice(from, start + quote.length))}</mark>`;
+    cursor = start + quote.length;
+  }
+  body += esc(text.trim() ? text.slice(cursor) : 'Оценка без текста');
   return `<article class="review-card imported-review">
     <div class="review-top"><div>${marketBadge(review.marketplace, true)}<span class="subtle">${date.format(new Date(review.published_at))}</span></div>
       <span class="stars" aria-label="Оценка ${review.rating} из 5">${Array.from({ length: 5 }, (_, i) => `<span class="${i < review.rating ? 'filled' : ''}">★</span>`).join('')}</span></div>
     <div class="review-product">${review.product_name ? `${esc(review.product_name)} · ` : ''}Артикул ${esc(review.sku)}</div>
     <p class="review-text">${body}</p>
-    ${review.analysis ? predictionMarkup(review.analysis) : ''}
+    ${review.analysis ? predictionMarkup(review.analysis, false, text) : ''}
   </article>`;
 }
 

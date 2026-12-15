@@ -6,6 +6,7 @@ export interface Prediction {
   score: number;
   topic: string | null;
   evidence: string | null;
+  issues: Record<string, string>;
   truncated: boolean;
 }
 
@@ -13,6 +14,7 @@ export interface AnalysisSummary {
   status: 'unavailable' | 'running' | 'ready' | 'error';
   version: string;
   model_loaded: boolean;
+  preview_limit: number;
   total: number;
   analyzed: number;
   skipped: number;

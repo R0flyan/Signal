@@ -67,6 +67,15 @@ class Storage:
                     FOREIGN KEY (marketplace, external_id)
                         REFERENCES reviews(marketplace, external_id) ON DELETE CASCADE
                 );
+                CREATE TABLE IF NOT EXISTS review_issues (
+                    marketplace TEXT NOT NULL,
+                    external_id TEXT NOT NULL,
+                    topic TEXT NOT NULL,
+                    evidence TEXT NOT NULL,
+                    PRIMARY KEY (marketplace, external_id, topic),
+                    FOREIGN KEY (marketplace, external_id)
+                        REFERENCES review_analysis(marketplace, external_id) ON DELETE CASCADE
+                );
                 CREATE TRIGGER IF NOT EXISTS invalidate_analysis AFTER UPDATE OF text ON reviews
                 WHEN OLD.text <> NEW.text
                 BEGIN
@@ -140,23 +149,34 @@ class Storage:
     def save_analysis(self, rows: list[sqlite3.Row], predictions: list[Prediction]):
         # A sync or disconnect may have changed the source while the CPU was busy.
         with self.connection() as db:
-            db.executemany("""
-                INSERT OR REPLACE INTO review_analysis
-                    (marketplace, external_id, version, sentiment, score, topic, evidence, truncated)
-                SELECT marketplace, external_id, ?, ?, ?, ?, ?, ? FROM reviews
-                WHERE marketplace = ? AND external_id = ? AND text = ?
-            """, [(VERSION, p.sentiment, p.score, p.topic, p.evidence, p.truncated,
-                   row["marketplace"], row["external_id"], row["text"])
-                  for row, p in zip(rows, predictions, strict=True)])
+            for row, p in zip(rows, predictions, strict=True):
+                key = (row["marketplace"], row["external_id"])
+                # REPLACE cascades to the previous version's issues only on a text match.
+                saved = db.execute("""
+                    INSERT OR REPLACE INTO review_analysis
+                        (marketplace, external_id, version, sentiment, score, topic, evidence, truncated)
+                    SELECT marketplace, external_id, ?, ?, ?, ?, ?, ? FROM reviews
+                    WHERE marketplace = ? AND external_id = ? AND text = ?
+                """, (VERSION, p.sentiment, p.score, p.topic, p.evidence, p.truncated, *key, row["text"]))
+                if saved.rowcount:
+                    db.executemany("""
+                        INSERT INTO review_issues (marketplace, external_id, topic, evidence) VALUES (?, ?, ?, ?)
+                    """, [(*key, topic, quote) for topic, quote in p.issues.items()])
 
     def analysis_summary(self, marketplace: Marketplace | None) -> dict:
         with self.connection() as db:
             db.execute("BEGIN")
             groups = db.execute("""
-                SELECT a.sentiment, a.topic, has_text(r.text) AS written, COUNT(*) AS n,
+                SELECT a.sentiment, has_text(r.text) AS written, COUNT(*) AS n,
                        SUM(r.rating <= 3) AS low, SUM(r.rating >= 4 AND a.topic IS NOT NULL) AS high
                 """ + WITH_ANALYSIS + """
-                WHERE (? IS NULL OR r.marketplace = ?) GROUP BY a.sentiment, a.topic, written
+                WHERE (? IS NULL OR r.marketplace = ?) GROUP BY a.sentiment, written
+            """, (VERSION, marketplace, marketplace)).fetchall()
+            # Count each review once above, and once per distinct topic here.
+            counts = db.execute("""
+                SELECT i.topic, COUNT(*) AS n FROM review_issues i
+                JOIN review_analysis a USING (marketplace, external_id)
+                WHERE a.version = ? AND (? IS NULL OR i.marketplace = ?) GROUP BY i.topic
             """, (VERSION, marketplace, marketplace)).fetchall()
             partial = db.execute("""
                 SELECT 1 FROM connections WHERE (? IS NULL OR marketplace = ?)
@@ -164,6 +184,7 @@ class Storage:
             """, (marketplace, marketplace)).fetchone()
         sentiments = {"negative": 0, "neutral": 0, "positive": 0}
         topics = dict.fromkeys(TOPICS, 0)
+        topics.update({row["topic"]: row["n"] for row in counts})
         total = skipped = low = high = 0
         for row in groups:
             total += row["n"]
@@ -173,8 +194,6 @@ class Storage:
                 skipped += row["n"]
             if row["sentiment"]:
                 sentiments[row["sentiment"]] += row["n"]
-            if row["topic"]:
-                topics[row["topic"]] += row["n"]
         analyzed = sum(sentiments.values())
         return {"total": total, "analyzed": analyzed, "skipped": skipped, "pending": total - analyzed - skipped,
                 "low_ratings": low, "issues_with_high_rating": high, "partial": bool(partial),
@@ -185,19 +204,28 @@ class Storage:
         filters = """
             WHERE (? IS NULL OR marketplace = ?) AND (? IS NULL OR rating = ?)
               AND (? = '' OR instr(casefold(text || ' ' || product_name || ' ' || sku), ?) > 0)
-              AND (? IS NULL OR a.sentiment = ?) AND (? IS NULL OR a.topic = ?)
+              AND (? IS NULL OR a.sentiment = ?)
+              AND (? IS NULL OR EXISTS (
+                  SELECT 1 FROM review_issues i WHERE i.marketplace = a.marketplace
+                      AND i.external_id = a.external_id AND i.topic = ?
+              ))
         """
         params = (VERSION, marketplace, marketplace, rating, rating, q, q.casefold(), sentiment, sentiment, topic, topic)
         with self.connection() as db:
             db.execute("BEGIN")
             total = db.execute("SELECT COUNT(*) " + WITH_ANALYSIS + filters, params).fetchone()[0]
-            rows = db.execute("SELECT r.*, a.sentiment, a.score, a.topic, a.evidence, a.truncated " + WITH_ANALYSIS + filters + """
+            rows = db.execute("""
+                SELECT r.*, a.sentiment, a.score, a.topic, a.evidence, a.truncated,
+                       (SELECT json_group_object(i.topic, i.evidence) FROM review_issues i
+                        WHERE i.marketplace = a.marketplace AND i.external_id = a.external_id) AS issues
+            """ + WITH_ANALYSIS + filters + """
                 ORDER BY published_at DESC, marketplace, external_id LIMIT ? OFFSET ?
             """, (*params, limit, offset)).fetchall()
         items = []
         for row in rows:
             item = dict(row)
             result = {k: item.pop(k) for k in ("sentiment", "score", "topic", "evidence", "truncated")}
+            result["issues"] = json.loads(item.pop("issues"))
             result["truncated"] = bool(result["truncated"])
             item["analysis"] = result if result["sentiment"] else None
             items.append(item)

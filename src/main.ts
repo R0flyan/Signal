@@ -7,7 +7,7 @@ import { themesPage } from './pages/topics.ts';
 import { topicPage, reviewCard } from './pages/topic.ts';
 import { overviewPage, reviewsPage, productsPage, connectionsPage, alertsPage, reportsPage, settingsPage } from './pages/other.ts';
 import { marketplaceApi } from './data/marketplaceApi.ts';
-import { analysis, analysisPage } from './pages/analysis.ts';
+import { analysis, analysisPage, previewCount } from './pages/analysis.ts';
 import type { SellerMarketplace } from './data/marketplaceApi.ts';
 import { importedPageSize, importedReviewsPage, live, sellerConnectionForm, sellerConnectionsPage, sourceTabs } from './pages/marketplaces.ts';
 
@@ -248,6 +248,8 @@ root.addEventListener('input', event => {
     analysis.text = el.value;
     analysis.error = '';
     analysis.result = null;
+    const counter = document.getElementById('ml-count');
+    if (counter) counter.textContent = previewCount();
     document.getElementById('ml-output')?.replaceChildren();
   }
   if (el.name === 'topicSearch' || el.name === 'reviewSearch' || el.name === 'productSearch') { state[el.name] = el.value; state.reviewPage = 1; render(); }
@@ -307,6 +309,9 @@ root.addEventListener('submit', async event => {
     if (analysis.testing) return;
     const text = String(data.get('mlText')).trim();
     if (!text) { analysis.error = 'Введите текст отзыва.'; render(); return; }
+    if (analysis.summary && Array.from(text).length > analysis.summary.preview_limit) {
+      analysis.error = previewCount(); render(); return;
+    }
     analysis.testing = true;
     analysis.error = '';
     analysis.result = null;

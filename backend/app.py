@@ -19,6 +19,7 @@ from .storage import Storage
 
 
 ROOT = Path(__file__).resolve().parents[1]
+PREVIEW_LIMIT = 20_000
 
 
 class Credentials(BaseModel):
@@ -37,7 +38,7 @@ class Credentials(BaseModel):
 
 class Preview(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    text: Annotated[str, Field(min_length=1, max_length=4000)]
+    text: Annotated[str, Field(min_length=1, max_length=PREVIEW_LIMIT)]
 
 
 def create_app(data_dir: Path | None = None, *, transport: httpx.AsyncBaseTransport | None = None,
@@ -79,6 +80,8 @@ def create_app(data_dir: Path | None = None, *, transport: httpx.AsyncBaseTransp
     @app.exception_handler(RequestValidationError)
     async def invalid_input(request: Request, _error: RequestValidationError):
         message = "Проверьте формат Client-Id и API-ключа." if request.method == "PUT" else "Проверьте параметры запроса."
+        if request.url.path == "/api/v1/analysis/preview":
+            message = f"Введите текст отзыва длиной от 1 до {PREVIEW_LIMIT} символов."
         return JSONResponse({"detail": message}, status_code=422)
 
     @app.exception_handler(MarketplaceError)
@@ -143,7 +146,7 @@ def create_app(data_dir: Path | None = None, *, transport: httpx.AsyncBaseTransp
     @api.get("/analysis")
     async def summary(marketplace: Marketplace | None = None):
         return {**storage.analysis_summary(marketplace), "status": analysis.status, "version": VERSION,
-                "model_loaded": analysis.model is not None, "topic_names": TOPICS}
+                "model_loaded": analysis.model is not None, "topic_names": TOPICS, "preview_limit": PREVIEW_LIMIT}
 
     @api.post("/analysis/run", status_code=202)
     async def start_analysis():
@@ -157,7 +160,7 @@ def create_app(data_dir: Path | None = None, *, transport: httpx.AsyncBaseTransp
         if analysis.model is None:
             raise HTTPException(503, "Модель ещё не готова. Проверьте состояние анализа.")
         try:
-            return (await analysis.predict([body.text]))[0]
+            return (await analysis.predict([body.text]))[0].as_dict()
         except Exception:
             raise HTTPException(503, "Не удалось выполнить локальный анализ.") from None
 

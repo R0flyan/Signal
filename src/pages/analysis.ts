@@ -17,14 +17,28 @@ const examples = [
   ['Смешанный отзыв', 'Отличная кружка, но течёт из-под крышки.'],
 ];
 
-export function predictionMarkup(result: Prediction, preview = false) {
-  const name = result.topic && analysis.summary?.topic_names[result.topic];
+export function issueEntries(result: Prediction, text: string) {
+  const issues = result.issues ?? (result.topic && result.evidence ? { [result.topic]: result.evidence } : {});
+  return Object.entries(issues).sort(([, a], [, b]) => text.indexOf(a) - text.indexOf(b));
+}
+
+export function previewCount() {
+  const length = Array.from(analysis.text.trim()).length;
+  const limit = analysis.summary?.preview_limit ?? 20_000;
+  return length > limit ? `Сократите текст на ${number(length - limit)} симв.` : `${number(length)} / ${number(limit)}`;
+}
+
+export function predictionMarkup(result: Prediction, preview = false, text = analysis.text) {
+  const entries = issueEntries(result, text);
+  const tag = (key: string) => `<span class="ml-topic">${esc(analysis.summary?.topic_names[key] ?? key)}</span>`;
   return `<div class="ml-result">
     <div class="ml-tags"><span class="ml-tone ${result.sentiment}">${toneNames[result.sentiment]} тон</span>
-      ${name ? `<span class="ml-topic">${esc(name)}</span>` : preview ? '<span class="subtle">Явная тема жалобы не найдена</span>' : ''}
+      ${preview ? '' : entries.map(([key]) => tag(key)).join('')}
       <span class="subtle">Уверенность в тоне · ${Math.round(result.score * 100)}%</span>
+      ${preview && !entries.length ? '<span class="subtle">Явная тема жалобы не найдена</span>' : ''}
     </div>
-    ${preview && result.evidence ? `<blockquote>${esc(result.evidence)}</blockquote>` : ''}
+    ${preview ? entries.map(([key, quote]) =>
+      `<blockquote>${tag(key)}<span>${esc(quote)}</span></blockquote>`).join('') : ''}
     ${result.truncated ? '<p class="subtle">Длинный отзыв обработан частично.</p>' : ''}
   </div>`;
 }
@@ -45,9 +59,9 @@ function testPanel(s: AnalysisSummary) {
     <h2>Проверить отзыв</h2>
     <p>Вставьте свой текст или выберите пример. Проверка не сохраняется в базе.</p>
     <form data-form="ml-preview">
-      <textarea name="mlText" aria-label="Текст отзыва" maxlength="4000" required rows="3"
+      <textarea name="mlText" aria-label="Текст отзыва" aria-describedby="ml-count" required rows="5"
         placeholder="Что написал покупатель?" ${analysis.testing ? 'readonly' : ''}>${esc(analysis.text)}</textarea>
-      <div class="ml-actions"><div>${examples.map(([label, text]) =>
+      <div class="ml-actions"><div><span class="subtle" id="ml-count">${previewCount()}</span>${examples.map(([label, text]) =>
         `<button type="button" class="ml-example" data-action="ml-example" data-value="${esc(text)}" ${disabled}>${label}</button>`).join('')}</div>
         <button type="submit" class="button primary" ${disabled}>${icon('sparkles', 16)}${analysis.testing ? 'Анализируем…' : 'Проанализировать'}</button>
       </div>
@@ -80,7 +94,7 @@ function dashboard(s: AnalysisSummary) {
       <section class="panel ml-panel"><h2>Тональность текста</h2><p>Оценка в звёздах на прогноз не влияет.</p>
         ${(Object.keys(toneNames) as Sentiment[]).map(key => distribution(toneNames[key], s.sentiments[key], s.analyzed, 'sentiment', key)).join('')}
       </section>
-      <section class="panel ml-panel"><h2>Возможные темы жалоб</h2><p>До одной темы на отзыв. Нажмите на строку, чтобы проверить источники.</p>
+      <section class="panel ml-panel"><h2>Возможные темы жалоб</h2><p>У отзыва может быть несколько тем. Нажмите на тему, чтобы увидеть отзывы.</p>
         ${topics.map(([key, count]) => distribution(s.topic_names[key], count, s.analyzed, 'topic', key)).join('') || '<p>Пока нет совпадений по темам.</p>'}
         ${s.issues_with_high_rating ? `<p>Отзывы с темой жалобы и оценкой 4–5 звёзд · ${number(s.issues_with_high_rating)}</p>` : ''}
       </section>
