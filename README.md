@@ -99,4 +99,4 @@ docs/           архитектура и этапы развития
 
 `marketplace` принимает `wb` или `ozon`. Подключение принимает JSON с `api_key` и, для Ozon, `client_id` в виде строки. Запросы `PUT`, `POST` и `DELETE` требуют заголовок `X-Signal-Request: 1`.
 
-[Архитектура MVP](docs/ARCHITECTURE.md) · [Дизайн-источник](design-reference/README.md)
+[План развития](docs/ROADMAP.md) · [Архитектура MVP](docs/ARCHITECTURE.md) · [Дизайн-источник](design-reference/README.md)

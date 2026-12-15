@@ -1,13 +1,27 @@
+# Build output, environments and caches
 node_modules/
 dist/
 .venv/
-.signal-data/
-.signal-models/
 __pycache__/
+*.pyc
 .npm-cache/
+*.tsbuildinfo
+*.log
+
+# Local data and credentials, including custom SIGNAL_DATA_DIR locations
+.signal-data/
+credentials.key
+*.sqlite3
+*.sqlite3-*
 .env*
 !.env.example
-*.tsbuildinfo
+
+# Downloaded weights and tokenizers
+.signal-models/
+*.onnx
+*.onnx.data
+
+# Local design extracts and QA artifacts
 design-reference/chunk*.bin
 design-reference/decoded.json
 design-reference/schema.json
