@@ -4,10 +4,12 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "start": "node scripts/start.mjs",
+    "setup:ml": "node scripts/start.mjs --setup-ml",
     "dev": "node scripts/dev.mjs",
     "build": "node scripts/build.mjs",
     "preview": "node scripts/dev.mjs --dist",
-    "test": "node --experimental-strip-types --test src/domain/analytics.test.ts"
+    "test": "node --experimental-strip-types --test src/domain/analytics.test.ts src/pages/analysis.test.ts"
   },
   "engines": { "node": ">=24" }
 }
