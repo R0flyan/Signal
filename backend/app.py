@@ -1,3 +1,4 @@
+import logging
 import os
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
@@ -11,11 +12,11 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.staticfiles import StaticFiles
 
-from .analysis import Analysis
+from .analysis import Analysis, DeepAnalysis
 from .marketplaces import MARKETPLACES, Marketplace, MarketplaceError, load_reviews
-from .ml import TOPICS, VERSION, Sentiment
+from .ml import TOPICS, Engine, Sentiment
 from .model_files import MODEL_DIR
-from .storage import Storage
+from .storage import Storage, VERSIONS
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,12 +40,14 @@ class Credentials(BaseModel):
 class Preview(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     text: Annotated[str, Field(min_length=1, max_length=PREVIEW_LIMIT)]
+    engine: Engine = "rubert"
 
 
 def create_app(data_dir: Path | None = None, *, transport: httpx.AsyncBaseTransport | None = None,
                model_dir: Path = MODEL_DIR) -> FastAPI:
     storage = Storage(data_dir or Path(os.getenv("SIGNAL_DATA_DIR", ROOT / ".signal-data")))
     analysis = Analysis(storage, model_dir)
+    deep = DeepAnalysis(storage, model_dir)
     busy: set[Marketplace] = set()
 
     @asynccontextmanager
@@ -56,6 +59,7 @@ def create_app(data_dir: Path | None = None, *, transport: httpx.AsyncBaseTransp
                 yield
             finally:
                 await analysis.close()
+                await deep.close()
 
     app = FastAPI(title="Сигнал", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     api = APIRouter(prefix="/api/v1")
@@ -144,19 +148,38 @@ def create_app(data_dir: Path | None = None, *, transport: httpx.AsyncBaseTransp
         return Response(status_code=204)
 
     @api.get("/analysis")
-    async def summary(marketplace: Marketplace | None = None):
-        return {**storage.analysis_summary(marketplace), "status": analysis.status, "version": VERSION,
-                "model_loaded": analysis.model is not None, "topic_names": TOPICS, "preview_limit": PREVIEW_LIMIT}
+    async def summary(marketplace: Marketplace | None = None, engine: Engine = "rubert"):
+        worker = deep if engine == "qwen" else analysis
+        return {**storage.analysis_summary(marketplace, engine),
+                "status": worker.status, "version": VERSIONS[engine], "engine": engine,
+                "model_loaded": analysis.model is not None if engine == "rubert" else deep.model.process is not None,
+                "rubert_ready": analysis.model is not None, "qwen_installed": deep.model.installed,
+                "topic_names": TOPICS, "preview_limit": PREVIEW_LIMIT}
 
     @api.post("/analysis/run", status_code=202)
-    async def start_analysis():
-        analysis.start()
-        if analysis.status == "unavailable":
-            raise HTTPException(503, "Модели не установлены. Выполните npm run setup:ml.")
-        return {"status": analysis.status}
+    async def start_analysis(engine: Engine = "rubert"):
+        worker = deep if engine == "qwen" else analysis
+        worker.start()
+        if worker.status == "unavailable":
+            command = "setup:llm" if engine == "qwen" else "setup:ml"
+            raise HTTPException(503, f"Модели не установлены. Выполните npm run {command}.")
+        return {"status": worker.status}
+
+    @api.post("/analysis/qwen/pause", status_code=202)
+    async def pause_qwen():
+        deep.paused = True
+        return {"status": deep.status}
 
     @api.post("/analysis/preview")
     async def preview(body: Preview):
+        if body.engine == "qwen":
+            if not deep.model.installed:
+                raise HTTPException(503, "Qwen не установлена. Выполните npm run setup:llm.")
+            try:
+                return (await deep.model.predict(body.text)).as_dict()
+            except Exception as error:
+                logging.getLogger(__name__).error("Qwen preview failed (%s)", type(error).__name__)
+                raise HTTPException(503, "Qwen не завершила анализ. Повторите попытку или выберите RuBERT.") from None
         if analysis.model is None:
             raise HTTPException(503, "Модель ещё не готова. Проверьте состояние анализа.")
         try:
@@ -168,12 +191,12 @@ def create_app(data_dir: Path | None = None, *, transport: httpx.AsyncBaseTransp
     async def reviews(marketplace: Marketplace | None = None,
                       q: Annotated[str, Query(max_length=200)] = "",
                       rating: Annotated[int | None, Query(ge=1, le=5)] = None,
-                      sentiment: Sentiment | None = None, topic: str | None = None,
+                      sentiment: Sentiment | None = None, topic: str | None = None, engine: Engine = "rubert",
                       limit: Annotated[int, Query(ge=1, le=100)] = 12,
                       offset: Annotated[int, Query(ge=0, le=100_000_000)] = 0):
         if topic is not None and topic not in TOPICS:
             raise HTTPException(422, "Неизвестная тема.")
-        return storage.list_reviews(marketplace, q.strip(), rating, limit, offset, sentiment, topic)
+        return storage.list_reviews(marketplace, q.strip(), rating, limit, offset, sentiment, topic, engine)
 
     app.include_router(api)
     if (ROOT / "dist").is_dir():

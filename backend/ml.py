@@ -14,7 +14,8 @@ EXAMPLES = Path(__file__).with_name("topic_examples.json")
 VERSION = "rubert-ru-v2-" + hashlib.sha256(
     EXAMPLES.read_bytes().replace(b"\r\n", b"\n") + "".join(digest for _, digest in FILES.values()).encode()
 ).hexdigest()[:12]
-Sentiment = Literal["negative", "neutral", "positive"]
+Sentiment = Literal["negative", "neutral", "positive", "mixed"]
+Engine = Literal["rubert", "qwen"]
 LABELS: tuple[Sentiment, ...] = ("negative", "neutral", "positive")
 TOPICS = {
     "packaging": "Повреждённая упаковка",
@@ -34,7 +35,7 @@ BATCH_SIZE = 16
 @dataclass(frozen=True)
 class Prediction:
     sentiment: Sentiment
-    score: float
+    score: float | None
     issues: dict[str, str] = field(default_factory=dict)
     truncated: bool = False
 

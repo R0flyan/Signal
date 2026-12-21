@@ -6,6 +6,7 @@ const root = resolve(import.meta.dirname, '..');
 const windows = process.platform === 'win32';
 const python = resolve(root, '.venv', windows ? 'Scripts/python.exe' : 'bin/python');
 const setupML = process.argv.includes('--setup-ml');
+const setupLLM = process.argv.includes('--setup-llm');
 
 function supportsPython([command, ...args], ml) {
   const check = ml ? '(3, 11) <= sys.version_info < (3, 15)' : 'sys.version_info >= (3, 11)';
@@ -47,7 +48,9 @@ if (setupML && !supportsPython([python], true)) {
 console.log('Проверяем зависимости сервера…');
 const pip = ['-m', 'pip', 'install', '--disable-pip-version-check', '--quiet'];
 run(python, ...pip, '-r', 'requirements.txt');
-if (setupML) {
+if (setupLLM) {
+  run(python, '-m', 'backend.llm_files');
+} else if (setupML) {
   console.log('Устанавливаем библиотеки для локального анализа…');
   run(python, ...pip, '--only-binary=:all:', '-r', 'requirements-ml.txt');
   run(python, '-m', 'backend.model_files');

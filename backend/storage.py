@@ -8,11 +8,13 @@ from pathlib import Path
 from cryptography.fernet import Fernet
 
 from .marketplaces import Marketplace, Review
-from .ml import BATCH_SIZE, VERSION, Prediction, TOPICS
+from .ml import BATCH_SIZE, VERSION, Engine, Prediction, TOPICS
+from .llm import QWEN_VERSION
 
 
+VERSIONS = {"rubert": VERSION, "qwen": QWEN_VERSION}
 WITH_ANALYSIS = """
-    FROM reviews r LEFT JOIN (SELECT * FROM review_analysis WHERE version = ?) a
+    FROM reviews r LEFT JOIN (SELECT * FROM review_analysis WHERE engine = ? AND version = ?) a
     USING (marketplace, external_id)
 """
 
@@ -54,27 +56,47 @@ class Storage:
                 );
                 CREATE INDEX IF NOT EXISTS reviews_by_date
                     ON reviews(published_at DESC, marketplace, external_id);
+            """)
+            columns = {r["name"] for r in db.execute("PRAGMA table_info(review_analysis)")}
+            # Migrate the original RuBERT cache atomically, retaining its version and quotes.
+            migrate = bool(columns) and "engine" not in columns
+            before = """
+                DROP TRIGGER IF EXISTS invalidate_analysis;
+                ALTER TABLE review_issues RENAME TO old_review_issues;
+                ALTER TABLE review_analysis RENAME TO old_review_analysis;
+            """ if migrate else ""
+            after = """
+                INSERT INTO review_analysis SELECT marketplace, external_id, 'rubert', version,
+                    sentiment, score, topic, evidence, truncated FROM old_review_analysis;
+                INSERT INTO review_issues SELECT marketplace, external_id, 'rubert', topic, evidence
+                    FROM old_review_issues;
+                DROP TABLE old_review_issues;
+                DROP TABLE old_review_analysis;
+            """ if migrate else ""
+            db.executescript("BEGIN IMMEDIATE;" + before + """
                 CREATE TABLE IF NOT EXISTS review_analysis (
                     marketplace TEXT NOT NULL,
                     external_id TEXT NOT NULL,
+                    engine TEXT NOT NULL,
                     version TEXT NOT NULL,
                     sentiment TEXT NOT NULL,
-                    score REAL NOT NULL,
+                    score REAL,
                     topic TEXT,
                     evidence TEXT,
                     truncated INTEGER NOT NULL,
-                    PRIMARY KEY (marketplace, external_id),
+                    PRIMARY KEY (marketplace, external_id, engine),
                     FOREIGN KEY (marketplace, external_id)
                         REFERENCES reviews(marketplace, external_id) ON DELETE CASCADE
                 );
                 CREATE TABLE IF NOT EXISTS review_issues (
                     marketplace TEXT NOT NULL,
                     external_id TEXT NOT NULL,
+                    engine TEXT NOT NULL,
                     topic TEXT NOT NULL,
                     evidence TEXT NOT NULL,
-                    PRIMARY KEY (marketplace, external_id, topic),
-                    FOREIGN KEY (marketplace, external_id)
-                        REFERENCES review_analysis(marketplace, external_id) ON DELETE CASCADE
+                    PRIMARY KEY (marketplace, external_id, engine, topic),
+                    FOREIGN KEY (marketplace, external_id, engine)
+                        REFERENCES review_analysis(marketplace, external_id, engine) ON DELETE CASCADE
                 );
                 CREATE TRIGGER IF NOT EXISTS invalidate_analysis AFTER UPDATE OF text ON reviews
                 WHEN OLD.text <> NEW.text
@@ -82,7 +104,7 @@ class Storage:
                     DELETE FROM review_analysis
                     WHERE marketplace = NEW.marketplace AND external_id = NEW.external_id;
                 END;
-            """)
+            """ + after + "COMMIT;")
 
     @contextmanager
     def connection(self):
@@ -139,14 +161,14 @@ class Storage:
         with self.connection() as db:
             db.execute("DELETE FROM connections WHERE marketplace = ?", (marketplace,))
 
-    def pending_analysis(self) -> list[sqlite3.Row]:
+    def pending_analysis(self, engine: Engine = "rubert") -> list[sqlite3.Row]:
         with self.connection() as db:
             return db.execute("SELECT r.marketplace, r.external_id, r.text " + WITH_ANALYSIS + """
                 WHERE a.version IS NULL AND has_text(r.text)
                 ORDER BY published_at DESC, marketplace, external_id LIMIT ?
-            """, (VERSION, BATCH_SIZE)).fetchall()
+            """, (engine, VERSIONS[engine], 1 if engine == "qwen" else BATCH_SIZE)).fetchall()
 
-    def save_analysis(self, rows: list[sqlite3.Row], predictions: list[Prediction]):
+    def save_analysis(self, rows: list[sqlite3.Row], predictions: list[Prediction], engine: Engine = "rubert"):
         # A sync or disconnect may have changed the source while the CPU was busy.
         with self.connection() as db:
             for row, p in zip(rows, predictions, strict=True):
@@ -154,16 +176,17 @@ class Storage:
                 # REPLACE cascades to the previous version's issues only on a text match.
                 saved = db.execute("""
                     INSERT OR REPLACE INTO review_analysis
-                        (marketplace, external_id, version, sentiment, score, topic, evidence, truncated)
-                    SELECT marketplace, external_id, ?, ?, ?, ?, ?, ? FROM reviews
+                        (marketplace, external_id, engine, version, sentiment, score, topic, evidence, truncated)
+                    SELECT marketplace, external_id, ?, ?, ?, ?, ?, ?, ? FROM reviews
                     WHERE marketplace = ? AND external_id = ? AND text = ?
-                """, (VERSION, p.sentiment, p.score, p.topic, p.evidence, p.truncated, *key, row["text"]))
+                """, (engine, VERSIONS[engine], p.sentiment, p.score, p.topic, p.evidence, p.truncated, *key, row["text"]))
                 if saved.rowcount:
                     db.executemany("""
-                        INSERT INTO review_issues (marketplace, external_id, topic, evidence) VALUES (?, ?, ?, ?)
-                    """, [(*key, topic, quote) for topic, quote in p.issues.items()])
+                        INSERT INTO review_issues (marketplace, external_id, engine, topic, evidence) VALUES (?, ?, ?, ?, ?)
+                    """, [(*key, engine, topic, quote) for topic, quote in p.issues.items()])
 
-    def analysis_summary(self, marketplace: Marketplace | None) -> dict:
+    def analysis_summary(self, marketplace: Marketplace | None, engine: Engine = "rubert") -> dict:
+        params = (engine, VERSIONS[engine], marketplace, marketplace)
         with self.connection() as db:
             db.execute("BEGIN")
             groups = db.execute("""
@@ -171,18 +194,20 @@ class Storage:
                        SUM(r.rating <= 3) AS low, SUM(r.rating >= 4 AND a.topic IS NOT NULL) AS high
                 """ + WITH_ANALYSIS + """
                 WHERE (? IS NULL OR r.marketplace = ?) GROUP BY a.sentiment, written
-            """, (VERSION, marketplace, marketplace)).fetchall()
+            """, params).fetchall()
             # Count each review once above, and once per distinct topic here.
             counts = db.execute("""
                 SELECT i.topic, COUNT(*) AS n FROM review_issues i
-                JOIN review_analysis a USING (marketplace, external_id)
-                WHERE a.version = ? AND (? IS NULL OR i.marketplace = ?) GROUP BY i.topic
-            """, (VERSION, marketplace, marketplace)).fetchall()
+                JOIN review_analysis a USING (marketplace, external_id, engine)
+                WHERE a.engine = ? AND a.version = ? AND (? IS NULL OR i.marketplace = ?) GROUP BY i.topic
+            """, params).fetchall()
             partial = db.execute("""
                 SELECT 1 FROM connections WHERE (? IS NULL OR marketplace = ?)
                     AND (partial OR sync_error IS NOT NULL) LIMIT 1
             """, (marketplace, marketplace)).fetchone()
         sentiments = {"negative": 0, "neutral": 0, "positive": 0}
+        if engine == "qwen":
+            sentiments["mixed"] = 0
         topics = dict.fromkeys(TOPICS, 0)
         topics.update({row["topic"]: row["n"] for row in counts})
         total = skipped = low = high = 0
@@ -200,24 +225,26 @@ class Storage:
                 "sentiments": sentiments, "topics": topics}
 
     def list_reviews(self, marketplace: Marketplace | None, q: str, rating: int | None,
-                     limit: int, offset: int, sentiment: str | None = None, topic: str | None = None) -> dict:
+                     limit: int, offset: int, sentiment: str | None = None, topic: str | None = None,
+                     engine: Engine = "rubert") -> dict:
         filters = """
             WHERE (? IS NULL OR marketplace = ?) AND (? IS NULL OR rating = ?)
               AND (? = '' OR instr(casefold(text || ' ' || product_name || ' ' || sku), ?) > 0)
               AND (? IS NULL OR a.sentiment = ?)
               AND (? IS NULL OR EXISTS (
                   SELECT 1 FROM review_issues i WHERE i.marketplace = a.marketplace
-                      AND i.external_id = a.external_id AND i.topic = ?
+                      AND i.external_id = a.external_id AND i.engine = a.engine AND i.topic = ?
               ))
         """
-        params = (VERSION, marketplace, marketplace, rating, rating, q, q.casefold(), sentiment, sentiment, topic, topic)
+        params = (engine, VERSIONS[engine], marketplace, marketplace, rating, rating, q, q.casefold(),
+                  sentiment, sentiment, topic, topic)
         with self.connection() as db:
             db.execute("BEGIN")
             total = db.execute("SELECT COUNT(*) " + WITH_ANALYSIS + filters, params).fetchone()[0]
             rows = db.execute("""
                 SELECT r.*, a.sentiment, a.score, a.topic, a.evidence, a.truncated,
                        (SELECT json_group_object(i.topic, i.evidence) FROM review_issues i
-                        WHERE i.marketplace = a.marketplace AND i.external_id = a.external_id) AS issues
+                        WHERE i.marketplace = a.marketplace AND i.external_id = a.external_id AND i.engine = a.engine) AS issues
             """ + WITH_ANALYSIS + filters + """
                 ORDER BY published_at DESC, marketplace, external_id LIMIT ? OFFSET ?
             """, (*params, limit, offset)).fetchall()

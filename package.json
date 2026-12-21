@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node scripts/start.mjs",
     "setup:ml": "node scripts/start.mjs --setup-ml",
+    "setup:llm": "node scripts/start.mjs --setup-llm",
     "dev": "node scripts/dev.mjs",
     "build": "node scripts/build.mjs",
     "preview": "node scripts/dev.mjs --dist",

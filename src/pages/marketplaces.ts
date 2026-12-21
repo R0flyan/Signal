@@ -1,4 +1,4 @@
-import { button, empty, esc, icon, marketBadge, number, search, select } from '../components/ui.ts';
+import { button, empty, esc, icon, marketBadge, reviewRating, number, search, select } from '../components/ui.ts';
 import type { ImportedPage, ImportedReview, SellerConnection, SellerMarketplace } from '../data/marketplaceApi.ts';
 import { marketplaces } from '../mocks/data.ts';
 import { analysis, issueEntries, predictionMarkup } from './analysis.ts';
@@ -88,7 +88,7 @@ function importedCard(review: ImportedReview) {
   body += esc(text.trim() ? text.slice(cursor) : 'Оценка без текста');
   return `<article class="review-card imported-review">
     <div class="review-top"><div>${marketBadge(review.marketplace, true)}<span class="subtle">${date.format(new Date(review.published_at))}</span></div>
-      <span class="stars" aria-label="Оценка ${review.rating} из 5">${Array.from({ length: 5 }, (_, i) => `<span class="${i < review.rating ? 'filled' : ''}">★</span>`).join('')}</span></div>
+      ${reviewRating(review.rating)}</div>
     <div class="review-product">${review.product_name ? `${esc(review.product_name)} · ` : ''}Артикул ${esc(review.sku)}</div>
     <p class="review-text">${body}</p>
     ${review.analysis ? predictionMarkup(review.analysis, false, text) : ''}
@@ -103,17 +103,24 @@ export function importedReviewsPage() {
   return `<header class="page-heading"><div><h1>Все отзывы ${status ? '' : `<span class="heading-count">${number(total)}</span>`}</h1><p>Отзывы из подключённых кабинетов продавца.</p></div>
     <div class="heading-actions">${button('Площадки', 'navigate', 'connections', '', 'data-route="connections"')}
       ${button('Анализ отзывов', 'navigate', 'sparkles', 'primary', 'data-route="analysis"')}</div></header>
-    ${sourceTabs('reviews', true)}<section class="panel">
+    <div class="review-source-row">${sourceTabs('reviews', true)}
+      ${select('mlEngine', analysis.engine, [['rubert', 'Модель · RuBERT'], ['qwen', 'Модель · Qwen3 4B']], 'Модель анализа')}
+    </div><section class="panel">
     <form class="reviews-toolbar" data-form="filter-imported">
-      ${search(q, 'Поиск по тексту, товару или артикулу', 'importedQuery')}
+      <div class="review-search-row">${search(q, 'Найти отзыв, товар или артикул', 'importedQuery')}
+        <button class="button" type="submit">Найти</button></div>
+      <div class="review-filters" role="group" aria-label="Фильтры отзывов">
       ${select('importedMarketplace', marketplace, [['', 'Все площадки'], ['wb', 'Wildberries'], ['ozon', 'Ozon']], 'Площадка')}
       ${select('importedRating', rating, [['', 'Любая оценка'], ...[5, 4, 3, 2, 1].map(n => [n, `${n} из 5`] as [number, string])], 'Оценка отзыва')}
-      ${select('importedSentiment', sentiment, [['', 'Любой тон'], ['negative', 'Негативный'], ['neutral', 'Нейтральный'], ['positive', 'Положительный']], 'Тональность текста')}
+      ${select('importedSentiment', sentiment, [['', 'Любой тон'], ['negative', 'Негативный'], ['neutral', 'Нейтральный'], ['positive', 'Положительный'],
+        ...(analysis.engine === 'qwen' ? [['mixed', 'Смешанный'] as [string, string]] : [])], 'Тональность текста')}
       ${select('importedTopic', topic, [['', 'Все темы'], ...topicOptions], 'Тема жалобы')}
-      <button class="button" type="submit">Найти</button>
+      </div>
     </form>
     ${!status && analysis.summary?.status === 'running' ? `<p class="ml-notice">Анализ ещё идёт. ${button('Обновить', 'live-reload', 'refresh')}</p>` : ''}
-    ${status || (items.length ? items.map(importedCard).join('') : empty('Отзывы не найдены', q || marketplace || rating || sentiment || topic ? 'Измените фильтры или поисковый запрос.' : 'Подключите кабинет на странице «Площадки» или обновите импорт.'))}
+    ${!status && analysis.engine === 'qwen' && analysis.summary?.pending && analysis.summary.status !== 'running'
+      ? '<p class="ml-notice">Есть отзывы без разметки Qwen. Запустить обработку можно в разделе <a href="#analysis">Анализ отзывов</a>.</p>' : ''}
+    ${status || (items.length ? `<div class="review-feed">${items.map(importedCard).join('')}</div>` : empty('Отзывы не найдены', q || marketplace || rating || sentiment || topic ? 'Измените фильтры или поисковый запрос.' : 'Подключите кабинет на странице «Площадки» или обновите импорт.'))}
     ${!status && total > importedPageSize ? `<div class="pagination"><span>${live.offset + 1}–${live.offset + items.length} из ${number(total)}</span><div>
       ${button('Назад', 'live-prev', '', '', live.offset <= 0 ? 'disabled' : '')}
       ${button('Далее', 'live-next', '', '', live.offset + importedPageSize >= total ? 'disabled' : '')}

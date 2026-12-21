@@ -7,11 +7,45 @@ import { themesPage } from './pages/topics.ts';
 import { topicPage, reviewCard } from './pages/topic.ts';
 import { overviewPage, reviewsPage, productsPage, connectionsPage, alertsPage, reportsPage, settingsPage } from './pages/other.ts';
 import { marketplaceApi } from './data/marketplaceApi.ts';
-import { analysis, analysisPage, previewCount } from './pages/analysis.ts';
+import { analysis, analysisPage, clearPreview, previewCount, previewEngines, previewMode } from './pages/analysis.ts';
 import type { SellerMarketplace } from './data/marketplaceApi.ts';
 import { importedPageSize, importedReviewsPage, live, sellerConnectionForm, sellerConnectionsPage, sourceTabs } from './pages/marketplaces.ts';
 
 const root = document.getElementById('root')!;
+const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+const themeKey = 'signal:theme';
+
+function darkThemeActive() {
+  const theme = document.documentElement.dataset.theme;
+  return theme ? theme === 'dark' : systemTheme.matches;
+}
+
+function themeIcon(dark: boolean) {
+  return icon(dark ? 'sun' : 'moon', 20);
+}
+
+function updateThemeButton() {
+  const control = root.querySelector('[data-action="theme"]');
+  if (!control) return;
+  const dark = darkThemeActive();
+  control.setAttribute('aria-pressed', String(dark));
+  control.innerHTML = themeIcon(dark);
+}
+
+function toggleTheme() {
+  const theme = darkThemeActive() ? 'light' : 'dark';
+  document.documentElement.dataset.theme = theme;
+  try { localStorage.setItem(themeKey, theme); } catch { /* Keep the selection for this page. */ }
+  updateThemeButton();
+}
+
+systemTheme.addEventListener('change', updateThemeButton);
+window.addEventListener('storage', event => {
+  if (event.key !== themeKey && event.key !== null) return;
+  if (event.newValue === 'dark' || event.newValue === 'light') document.documentElement.dataset.theme = event.newValue;
+  else delete document.documentElement.dataset.theme;
+  updateThemeButton();
+});
 const nav = [['overview', 'Обзор'], ['topics', 'Темы жалоб'], ['reviews', 'Все отзывы'], ['analysis', 'Анализ отзывов'], ['products', 'Товары'], ['alerts', 'Оповещения'], ['reports', 'Отчёты'], ['connections', 'Площадки'], ['settings', 'Настройки']];
 let toastTimer: ReturnType<typeof setTimeout>;
 let priorFocus: { action: string; id: string } | null = null;
@@ -27,8 +61,8 @@ function isLiveRoute() {
 function showRoute() {
   clearTimeout(pollTimer);
   if (state.route !== 'analysis') {
-    analysis.text = analysis.error = '';
-    analysis.result = null;
+    analysis.text = '';
+    clearPreview();
   }
   liveRequest?.abort();
   if (isLiveRoute()) void loadLivePage();
@@ -50,16 +84,17 @@ async function loadLivePage(poll = false) {
       const { items } = await marketplaceApi.connections(request.signal);
       if (!request.signal.aborted) live.connections = items;
     } else if (route === 'analysis') {
-      const summary = await marketplaceApi.summary(analysis.marketplace, request.signal);
+      const summary = await marketplaceApi.summary(analysis.marketplace, analysis.engine, request.signal);
       if (request.signal.aborted) return;
       analysis.summary = summary;
       if (summary.status === 'running') pollTimer = setTimeout(() => void loadLivePage(true), 1500);
     } else {
       const params = new URLSearchParams({ limit: String(importedPageSize), offset: String(live.offset) });
+      params.set('engine', analysis.engine);
       for (const [name, value] of Object.entries(live.filters)) if (value) params.set(name, value);
       const [page, summary] = await Promise.all([
         marketplaceApi.reviews(params, request.signal),
-        marketplaceApi.summary(live.filters.marketplace, request.signal),
+        marketplaceApi.summary(live.filters.marketplace, analysis.engine, request.signal),
       ]);
       if (request.signal.aborted) return;
       analysis.summary = summary;
@@ -92,7 +127,24 @@ function sidebar(): string {
   const active = state.route.split('/')[0];
   const livePage = isLiveRoute();
   const reviewsRoute = live.connections.some(connection => connection.connected) || livePage ? 'reviews/imported' : 'reviews';
-  return `<aside class="sidebar ${state.mobileMenu ? 'mobile-open' : ''}"><a href="#topics" class="logo"><span class="logo-mark">${icon('activity', 22)}</span>Сигнал<span class="beta-label">BETA</span></a><button class="workspace" data-action="workspace"><span class="brand-avatar">ХХ</span><span><strong>${livePage ? 'Сигнал' : esc(state.saved.settings.brand)}</strong><small>${livePage ? 'Кабинеты продавца' : `${state.saved.connections.length} площадки · демоданные`}</small></span>${icon('chevron', 15)}</button><div class="nav-caption">РАБОЧЕЕ ПРОСТРАНСТВО</div><nav aria-label="Основная навигация">${nav.map(([route, label]) => `${route === 'connections' ? '<div class="nav-divider"></div>' : ''}<a class="nav-item ${active === route ? 'active' : ''}" href="#${route === 'reviews' ? reviewsRoute : route}" ${active === route ? 'aria-current="page"' : ''}>${icon(route === 'analysis' ? 'sparkles' : route, 19)}<span>${label}</span>${!livePage && route === 'topics' ? '<b class="nav-count">7</b>' : !livePage && route === 'alerts' && unreadCount() ? `<b class="nav-count alert-count">${unreadCount()}</b>` : ''}</a>`).join('')}</nav><div class="sidebar-bottom"><div class="sidebar-sync"><span class="sync-symbol">${icon('shield', 18)}</span><div><strong>Всё начинается с отзыва</strong><p>Каждый вывод — с источником.<br>Каждая проблема — в контексте.</p></div>${livePage ? '' : '<span class="sync-status"><i></i>Демоданные загружены</span>'}</div><button class="help-link" data-action="help">${icon('help', 17)}Помощь и обратная связь</button><div class="user-block"><span class="user-avatar">АК</span><div><strong>Анна Королёва</strong><small>Менеджер по ассортименту</small></div><button class="icon-button" aria-label="Настройки профиля" data-action="navigate" data-route="settings">${icon('settings', 17)}</button></div></div></aside>`;
+  const links = nav.map(([route, label]) => `
+    ${route === 'connections' ? '<div class="nav-divider"></div>' : ''}
+    <a class="nav-item ${active === route ? 'active' : ''}" href="#${route === 'reviews' ? reviewsRoute : route}" ${active === route ? 'aria-current="page"' : ''}>
+      ${icon(route === 'analysis' ? 'sparkles' : route, 19)}<span>${label}</span>
+      ${route === 'alerts' && unreadCount() ? `<b class="nav-count alert-count">${unreadCount()}</b>` : ''}
+    </a>`).join('');
+  return `<aside class="sidebar ${state.mobileMenu ? 'mobile-open' : ''}" id="sidebar">
+    <a href="#topics" class="logo"><span class="logo-mark">${icon('activity', 22)}</span>Сигнал</a>
+    <button class="workspace" data-action="workspace">
+      <span class="brand-avatar">ХХ</span><span><strong>${livePage ? 'Сигнал' : esc(state.saved.settings.brand)}</strong>
+      <small>${livePage ? 'Кабинеты продавца' : 'Демоданные'}</small></span>${icon('chevron', 15)}
+    </button>
+    <nav aria-label="Основная навигация">${links}</nav>
+    <div class="sidebar-bottom">
+      <button class="help-link" data-action="help">${icon('help', 17)}Помощь</button>
+      <div class="user-block"><span class="user-avatar">АК</span><div><strong>Анна Королёва</strong><small>Менеджер по ассортименту</small></div></div>
+    </div>
+  </aside>`;
 }
 
 function modal(): string {
@@ -125,6 +177,7 @@ function render() {
   const focusName = focused?.getAttribute('name');
   const focusAction = focused?.dataset.action;
   const focusId = focused?.dataset.id;
+  const focusValue = focused?.dataset.value;
   const selection = focused?.type === 'text' || focused?.type === 'textarea' ? [focused.selectionStart, focused.selectionEnd] : null;
   const route = state.route.split('/')[0];
   const pages: Record<string, () => string> = {
@@ -135,13 +188,15 @@ function render() {
     analysis: () => analysisPage(live.loading, live.error),
   };
   const body = route === 'topics' && state.route.includes('/') ? topicPage(state.route.split('/')[1]) : (pages[state.route] ?? pages[route] ?? themesPage)();
-  root.innerHTML = `<a class="skip-link" href="#main-content">К содержимому</a>${sidebar()}${state.mobileMenu ? '<button class="mobile-scrim" data-action="menu" aria-label="Закрыть меню"></button>' : ''}<div class="app-content"><div class="topbar"><div class="topbar-path"><button class="icon-button menu-button" data-action="menu" aria-label="Открыть меню">${icon('menu', 21)}</button><span>${isLiveRoute() ? 'Сигнал' : esc(state.saved.settings.brand)}</span>${icon('right', 13)}<strong>${nav.find(([key]) => key === route)?.[1] ?? 'Темы жалоб'}</strong></div><div class="topbar-right">${isLiveRoute() ? '<span class="demo-chip">Кабинеты продавца</span>' : '<span class="demo-chip"><i></i>Деморежим</span><span class="last-update">Срез: 26 октября 2026</span>'}<span class="topbar-divider"></span><button class="icon-button notification-button" data-action="navigate" data-route="alerts" aria-label="Оповещения: ${unreadCount()} непрочитанных">${icon('alerts', 20)}${unreadCount() ? '<i></i>' : ''}</button><span class="top-avatar">АК</span></div></div><main id="main-content" class="main-content" tabindex="-1">${body}</main><footer class="app-footer"><span>Сигнал <i>·</i> Слышать покупателей. Видеть причины.</span><span>Прототип · v0.1</span></footer></div>${modal()}<div id="toast" class="toast ${state.toast ? 'visible' : ''}" role="status" aria-live="polite">${state.toast ? `<span>${icon('check', 17)}</span>${esc(state.toast)}` : ''}</div>`;
+  root.innerHTML = `<a class="skip-link" href="#main-content">К содержимому</a>${sidebar()}${state.mobileMenu ? '<button class="mobile-scrim" data-action="menu" aria-label="Закрыть меню"></button>' : ''}<div class="app-content" data-page="${route}"><div class="topbar"><div class="topbar-path"><button class="icon-button menu-button" data-action="menu" aria-label="Открыть меню">${icon('menu', 21)}</button><span>${isLiveRoute() ? 'Сигнал' : esc(state.saved.settings.brand)}</span>${icon('right', 13)}<strong>${nav.find(([key]) => key === route)?.[1] ?? 'Темы жалоб'}</strong></div><div class="topbar-right">${isLiveRoute() ? '<span class="demo-chip">Кабинеты продавца</span>' : '<span class="demo-chip"><i></i>Деморежим</span><span class="last-update">Срез: 26 октября 2026</span>'}<span class="topbar-divider"></span><button type="button" class="icon-button theme-toggle" data-action="theme" aria-label="Тёмная тема" aria-pressed="${darkThemeActive()}" title="Переключить тему">${themeIcon(darkThemeActive())}</button><button class="icon-button notification-button" data-action="navigate" data-route="alerts" aria-label="Оповещения: ${unreadCount()} непрочитанных">${icon('alerts', 20)}${unreadCount() ? '<i></i>' : ''}</button><span class="top-avatar">АК</span></div></div><main id="main-content" class="main-content" tabindex="-1">${body}</main><footer class="app-footer"><span>Сигнал <i>·</i> Слышать покупателей. Видеть причины.</span><span>Прототип · v0.1</span></footer></div>${modal()}<div id="toast" class="toast ${state.toast ? 'visible' : ''}" role="status" aria-live="polite">${state.toast ? `<span>${icon('check', 17)}</span>${esc(state.toast)}` : ''}</div>`;
   document.body.classList.toggle('modal-open', !!state.modal);
   if (focusName) {
     const next = root.querySelector<HTMLInputElement>(`[name="${focusName}"]`); next?.focus({ preventScroll: true });
     if (selection && (next?.type === 'text' || next?.type === 'textarea')) next.setSelectionRange(selection[0], selection[1]);
   } else if (focusAction && !state.modal) {
-    const next = root.querySelector<HTMLElement>(`[data-action="${focusAction}"]${focusId ? `[data-id="${focusId}"]` : ''}`) ?? document.getElementById('main-content');
+    const candidates = root.querySelectorAll<HTMLElement>(`[data-action="${focusAction}"]`);
+    const next = Array.from(candidates).find(el => el.dataset.id === focusId && el.dataset.value === focusValue)
+      ?? document.getElementById('main-content');
     next?.focus({ preventScroll: true });
   }
 }
@@ -168,6 +223,7 @@ root.addEventListener('click', async event => {
   const { action, id = '', value = '', route = '' } = target.dataset;
   if (action === 'backdrop' && event.target !== target) return;
   if (action === 'navigate') navigate(route);
+  else if (action === 'theme') toggleTheme();
   else if (action === 'topic') { state.topicMarket = 'all'; state.reviewLimit = 4; navigate(`topics/${id}`); }
   else if (action === 'cause') { state.cause = value; render(); }
   else if (action === 'menu') { state.mobileMenu = !state.mobileMenu; render(); }
@@ -183,15 +239,25 @@ root.addEventListener('click', async event => {
     live.offset = 0;
     navigate('reviews/imported');
   }
+  else if (action === 'ml-mode' && (value === 'rubert' || value === 'qwen' || value === 'compare')) {
+    analysis.mode = value;
+    clearPreview();
+    render();
+  }
   else if (action === 'ml-example') {
     analysis.text = value;
-    analysis.result = null;
-    analysis.error = '';
+    clearPreview();
     render();
     root.querySelector<HTMLTextAreaElement>('[name="mlText"]')?.focus();
   }
-  else if (action === 'ml-retry') {
-    try { await marketplaceApi.runAnalysis(); await loadLivePage(); }
+  else if (action === 'ml-retry' || action === 'ml-pause') {
+    try {
+      if (action === 'ml-pause') {
+        await marketplaceApi.pauseQwen();
+        notify('Пауза после текущего отзыва.');
+      } else await marketplaceApi.runAnalysis(analysis.engine);
+      await loadLivePage();
+    }
     catch (error) { notify((error as Error).message); }
   }
   else if (action === 'live-prev' || action === 'live-next') {
@@ -246,8 +312,7 @@ root.addEventListener('input', event => {
   const el = event.target as HTMLInputElement;
   if (el.name === 'mlText') {
     analysis.text = el.value;
-    analysis.error = '';
-    analysis.result = null;
+    clearPreview();
     const counter = document.getElementById('ml-count');
     if (counter) counter.textContent = previewCount();
     document.getElementById('ml-output')?.replaceChildren();
@@ -257,6 +322,13 @@ root.addEventListener('input', event => {
 root.addEventListener('change', event => {
   const el = event.target as HTMLInputElement;
   if (el.name === 'mlMarketplace') { analysis.marketplace = el.value; void loadLivePage(); return; }
+  if (el.name === 'mlEngine') {
+    analysis.engine = el.value === 'qwen' ? 'qwen' : 'rubert';
+    if (live.filters.sentiment === 'mixed') live.filters.sentiment = '';
+    live.offset = 0;
+    void loadLivePage();
+    return;
+  }
   if (el.name === 'days') state.filters.days = Number(el.value);
   else if (el.name === 'marketplace') state.filters.marketplace = el.value as Marketplace | 'all';
   else if (el.name === 'productId') state.filters.productId = el.value;
@@ -306,21 +378,28 @@ root.addEventListener('submit', async event => {
     notify('Кабинет подключён. Отзывы загружены.');
   }
   else if (form.dataset.form === 'ml-preview') {
-    if (analysis.testing) return;
+    if (analysis.testing || !analysis.summary) return;
     const text = String(data.get('mlText')).trim();
     if (!text) { analysis.error = 'Введите текст отзыва.'; render(); return; }
-    if (analysis.summary && Array.from(text).length > analysis.summary.preview_limit) {
+    if (Array.from(text).length > analysis.summary.preview_limit) {
       analysis.error = previewCount(); render(); return;
     }
+    const engines = previewEngines(previewMode(analysis.summary));
     analysis.testing = true;
-    analysis.error = '';
-    analysis.result = null;
+    clearPreview();
     render();
     try {
-      const result = await marketplaceApi.preview(text);
-      if (analysis.text.trim() === text) analysis.result = result;
-    } catch (error) {
-      if (analysis.text.trim() === text) analysis.error = (error as Error).message;
+      await Promise.all(engines.map(async engine => {
+        try {
+          const result = await marketplaceApi.preview(text, engine);
+          if (analysis.text.trim() !== text) return;
+          if (engine === 'qwen') analysis.qwen = result;
+          else analysis.result = result;
+        } catch (error) {
+          if (analysis.text.trim() === text) analysis.failures[engine] = (error as Error).message;
+        }
+        if (state.route === 'analysis' && engines.length > 1) render();
+      }));
     } finally {
       analysis.testing = false;
       if (state.route === 'analysis') render();

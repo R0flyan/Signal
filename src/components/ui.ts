@@ -27,6 +27,8 @@ const paths: Record<string, string> = {
   shield: '<path d="m12 2 8 4v6c0 5-8 10-8 10S4 17 4 12V6l8-4Z"/><path d="m8 12 3 3 5-6"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   star: '<path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1 3-6Z"/>',
+  moon: '<path d="M20.9 13.4A9 9 0 0 1 10.6 3.1a9 9 0 1 0 10.3 10.3Z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4m0-14.2-1.4 1.4M6.3 17.7l-1.4 1.4"/>',
   copy: '<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 8V3H3v13h5"/>',
   menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
   refresh: '<path d="M20 7v5h-5M4 17v-5h5"/><path d="M5 8a8 8 0 0 1 13-3l2 2M4 17l2 2a8 8 0 0 0 13-3"/>',
@@ -36,6 +38,9 @@ const paths: Record<string, string> = {
 };
 export function icon(name: string, size = 20): string { return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name] ?? paths.activity}</svg>`; }
 export function marketBadge(m: Marketplace, full = false): string { return `<span class="market-badge market-${m}" title="${marketplaces[m].name}">${full ? marketplaces[m].name : marketplaces[m].short}</span>`; }
+export function reviewRating(rating: number): string {
+  return `<span class="review-rating" role="img" aria-label="Оценка ${rating} из 5">${icon('star', 15)}<span aria-hidden="true">${rating} из 5</span></span>`;
+}
 export function priorityBadge(priority: Priority): string { return `<span class="priority priority-${priority === 'Высокий' ? 'high' : priority === 'Средний' ? 'medium' : 'low'}"><i></i>${priority}</span>`; }
 export function button(label: string, action: string, symbol = '', variant = '', attrs = ''): string { return `<button class="button ${variant}" data-action="${action}" ${attrs}>${symbol ? icon(symbol, 16) : ''}${label}</button>`; }
 export function select(name: string, value: string | number, options: [string | number, string][], label: string, extra = ''): string { return `<span class="select-wrap ${extra}"><select name="${name}" aria-label="${label}">${options.map(([v, t]) => `<option value="${esc(v)}" ${String(value) === String(v) ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>${icon('chevron', 15)}</span>`; }
@@ -45,5 +50,5 @@ export const number = (n: number) => n.toLocaleString('ru-RU');
 export function plural(n: number, one: string, few: string, many: string): string { const rem = Math.abs(n) % 100; return rem >= 11 && rem <= 14 ? many : rem % 10 === 1 ? one : rem % 10 >= 2 && rem % 10 <= 4 ? few : many; }
 export function sparkline(values: number[], highlight = false): string {
   const max = Math.max(...values, 1), points = values.map((v, i) => `${i * 14 + 2},${34 - v / max * 27}`).join(' ');
-  return `<svg class="sparkline" width="104" height="40" viewBox="0 0 104 40" role="img" aria-label="Динамика: ${values.join(', ')}"><polygon points="2,40 ${points} 100,40" fill="${highlight ? '#eeecff' : '#f5f3ff'}"/><polyline points="${points}" stroke="${highlight ? '#4f46e5' : '#a69af0'}" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="100" cy="${34 - (values.at(-1) ?? 0) / max * 27}" r="2.5" fill="${highlight ? '#4f46e5' : '#a69af0'}"/></svg>`;
+  return `<svg class="sparkline ${highlight ? 'highlight' : ''}" width="104" height="40" viewBox="0 0 104 40" role="img" aria-label="Динамика: ${values.join(', ')}"><polygon points="2,40 ${points} 100,40" fill="var(--soft-purple)"/><polyline points="${points}" stroke="currentColor" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/><circle cx="100" cy="${34 - (values.at(-1) ?? 0) / max * 27}" r="2.5" fill="currentColor"/></svg>`;
 }
