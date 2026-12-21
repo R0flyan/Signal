@@ -6,6 +6,13 @@
     <meta name="theme-color" content="#4f46e5" />
     <meta name="description" content="Сигнал — единая аналитика отзывов покупателей с маркетплейсов. Находите повторяющиеся проблемы и проверяйте каждый вывод." />
     <title>Сигнал — аналитика отзывов</title>
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        const theme = localStorage.getItem('signal:theme');
+        if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+      } catch { /* Use the system theme if storage is unavailable. */ }
+    </script>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/src/styles.css" />
   </head>

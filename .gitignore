@@ -20,6 +20,8 @@ credentials.key
 .signal-models/
 *.onnx
 *.onnx.data
+*.gguf
+*.gguf.part
 
 # Local design extracts and QA artifacts
 design-reference/chunk*.bin
